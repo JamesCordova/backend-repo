@@ -25,6 +25,7 @@ dependencies = [
     "pydicom>=3.0",
     "SimpleITK>=2.4",
     "psycopg[binary]>=3.2",
+    "nibabel>=5.2",
 ]
 
 [project.optional-dependencies]
