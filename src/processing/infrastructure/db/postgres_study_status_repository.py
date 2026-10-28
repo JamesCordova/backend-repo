@@ -1,6 +1,7 @@
 from uuid import UUID, uuid4
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from processing.application.ports.study_status_repository import StudyStatusRepository
 
@@ -45,19 +46,42 @@ class PostgresStudyStatusRepository(StudyStatusRepository):
                 )
             conn.commit()
 
-    def mark_succeeded(self, study_id: UUID, processing_task_id: UUID) -> None:
+    def mark_succeeded(
+        self,
+        study_id: UUID,
+        processing_task_id: UUID,
+        warnings: tuple[str, ...] = (),
+        result_metadata: dict | None = None,
+    ) -> None:
         with psycopg.connect(self._database_url) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     UPDATE processing_tasks
                     SET status = 'succeeded', stage = 'done', progress_percent = 100,
-                        finished_at = now()
+                        finished_at = now(), warnings = %s, result_metadata = %s
                     WHERE id = %s
                     """,
-                    (processing_task_id,),
+                    (Jsonb(list(warnings)), Jsonb(result_metadata) if result_metadata is not None
+                     else None, processing_task_id),
                 )
                 cur.execute("UPDATE studies SET status = 'ready' WHERE id = %s", (study_id,))
+            conn.commit()
+
+    def fail_running(self, study_id: UUID, error_message: str) -> None:
+        """Marca como fallidos los intentos en curso de un estudio cuando no se
+        conoce el processing_task_id (el proceso que lo tenia murio)."""
+        with psycopg.connect(self._database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE processing_tasks
+                    SET status = 'failed', error_message = %s, finished_at = now()
+                    WHERE study_id = %s AND status = 'running'
+                    """,
+                    (error_message, study_id),
+                )
+                cur.execute("UPDATE studies SET status = 'failed' WHERE id = %s", (study_id,))
             conn.commit()
 
     def mark_failed(self, study_id: UUID, processing_task_id: UUID, error_message: str) -> None:

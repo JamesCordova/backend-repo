@@ -37,6 +37,13 @@ class Volume:
     # deja el volumen en la grilla canonica (direccion identidad), ver plan E.2.
     direction: tuple[float, ...] = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
     origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    # "hu": valores en Hounsfield units reales (se guardan como int16, sin recortar).
+    # "normalized": escala sin unidad fisica conocida llevada a [0, 1] (float32).
+    value_kind: str = "hu"
+    # Advertencias de la lectura/validacion (ej. cortes con separacion no uniforme
+    # que se remuestrearon). Viajan con el volumen hasta registrarse en
+    # processing_tasks.warnings.
+    warnings: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.pixel_array.ndim != 3:

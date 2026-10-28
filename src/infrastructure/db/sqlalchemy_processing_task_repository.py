@@ -19,6 +19,8 @@ def _to_entity(row: ProcessingTaskModel) -> ProcessingTask:
         error_message=row.error_message,
         started_at=row.started_at,
         finished_at=row.finished_at,
+        warnings=tuple(row.warnings or ()),
+        result_metadata=row.result_metadata,
     )
 
 

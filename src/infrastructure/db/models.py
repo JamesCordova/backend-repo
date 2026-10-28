@@ -60,6 +60,10 @@ class ProcessingTaskModel(Base):
     stage: Mapped[str | None] = mapped_column(String(30), default=None)
     progress_percent: Mapped[int] = mapped_column(Integer, default=0)
     error_message: Mapped[str | None] = mapped_column(Text, default=None)
+    # Plan E.6: advertencias de la lectura/validacion y metadatos del volumen
+    # resultante (value_kind, dims, spacing, dtype, rango), escritos al terminar.
+    warnings: Mapped[list] = mapped_column(JSONB, default=list)
+    result_metadata: Mapped[dict | None] = mapped_column(JSONB, default=None)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 

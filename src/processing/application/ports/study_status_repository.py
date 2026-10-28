@@ -26,8 +26,15 @@ class StudyStatusRepository(Protocol):
         start_processing/mark_succeeded/mark_failed)."""
         ...
 
-    def mark_succeeded(self, study_id: UUID, processing_task_id: UUID) -> None:
-        """studies.status='ready' + processing_tasks.status='succeeded'."""
+    def mark_succeeded(
+        self,
+        study_id: UUID,
+        processing_task_id: UUID,
+        warnings: tuple[str, ...] = (),
+        result_metadata: dict | None = None,
+    ) -> None:
+        """studies.status='ready' + processing_tasks.status='succeeded', guardando
+        las advertencias y los metadatos del volumen resultante (plan E.6)."""
         ...
 
     def mark_failed(self, study_id: UUID, processing_task_id: UUID, error_message: str) -> None:
