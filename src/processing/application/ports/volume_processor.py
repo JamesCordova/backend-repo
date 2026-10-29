@@ -15,6 +15,11 @@ class VolumeProcessor(Protocol):
         un Volume ya en Hounsfield units (RescaleSlope/RescaleIntercept aplicados)."""
         ...
 
+    def load_nifti(self, path: Path) -> Volume:
+        """Lee un NIfTI con su orientacion (un 4D se reduce al primer volumen, con
+        advertencia). Devuelve los valores tal cual (scl_slope/scl_inter aplicados)."""
+        ...
+
     def resample_to_isotropic(self, volume: Volume, target_spacing_mm: float) -> Volume:
         """Reinterpola el volumen a espaciado isotropico (mismo mm en z, y, x)."""
         ...

@@ -114,3 +114,41 @@ def write_oriented_series(
         pydicom.dcmwrite(path, ds, little_endian=True, implicit_vr=False)
         paths.append(path)
     return paths
+
+
+def write_series_at(
+    out_dir: Path, positions_mm: list[float], series_uid: str | None = None,
+    modality: str = "CT", rows: int = 4, cols: int = 4, prefix: str = "s",
+) -> list[Path]:
+    """Serie axial estandar con los cortes en las alturas (mm) dadas -- permite
+    armar huecos, separaciones irregulares, duplicados o mezclas de series. Cada
+    pixel vale 10 * z (en HU), asi que una interpolacion lineal correcta entre
+    cortes se puede verificar exactamente."""
+    series_uid = series_uid or generate_uid()
+    study_uid = generate_uid()
+    paths = []
+    for k, z in enumerate(positions_mm):
+        file_meta = FileMetaDataset()
+        file_meta.MediaStorageSOPClassUID = CTImageStorage
+        file_meta.MediaStorageSOPInstanceUID = generate_uid()
+        file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+        ds = FileDataset(None, {}, file_meta=file_meta, preamble=b"\0" * 128)
+        ds.StudyInstanceUID, ds.SeriesInstanceUID = study_uid, series_uid
+        ds.SOPInstanceUID = file_meta.MediaStorageSOPInstanceUID
+        ds.SOPClassUID = CTImageStorage
+        ds.Modality = modality
+        ds.InstanceNumber = k + 1
+        ds.ImagePositionPatient = [0.0, 0.0, float(z)]
+        ds.ImageOrientationPatient = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        ds.PixelSpacing = [1.0, 1.0]
+        ds.SliceThickness = 1.0
+        ds.RescaleSlope, ds.RescaleIntercept = 1.0, 0.0
+        ds.SamplesPerPixel = 1
+        ds.PhotometricInterpretation = "MONOCHROME2"
+        ds.Rows, ds.Columns = rows, cols
+        ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 16, 16, 15, 1
+        ds.PixelData = np.full((rows, cols), round(z * 10), dtype=np.int16).tobytes()
+        path = out_dir / f"{prefix}_{k:03d}.dcm"
+        pydicom.dcmwrite(path, ds, little_endian=True, implicit_vr=False)
+        paths.append(path)
+    return paths

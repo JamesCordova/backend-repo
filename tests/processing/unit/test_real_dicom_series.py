@@ -91,10 +91,9 @@ def test_load_series_respeta_el_spacing_real_del_dicom():
 
 
 def test_process_dicom_series_completo_corre_sobre_datos_reales():
-    """El pipeline completo (normalizar HU + resamplear por nivel de
-    detalle) corre de punta a punta sobre una serie real, no solo sobre la
-    sintetica -- sin reventar, con salida en el rango [0, 1] esperado tras
-    la normalizacion (domain/hounsfield.py)."""
+    """El pipeline completo (leer + resamplear por nivel de detalle) corre de
+    punta a punta sobre una serie real, no solo sobre la sintetica, y deja HU
+    reales (plan E.1): aire cerca de -1000 y valores por encima de 0 (tejido)."""
     processor = SimpleItkVolumeProcessor()
     use_case = ProcessDicomSeries(processor)
 
@@ -103,5 +102,6 @@ def test_process_dicom_series_completo_corre_sobre_datos_reales():
     assert set(result.keys()) == {"preview", "full"}
     for volume in result.values():
         assert volume.pixel_array.ndim == 3
-        assert volume.pixel_array.min() >= 0.0
-        assert volume.pixel_array.max() <= 1.0
+        assert volume.value_kind == "hu"
+        assert volume.pixel_array.min() < -500
+        assert volume.pixel_array.max() > 0

@@ -66,6 +66,8 @@ class ProcessingTask:
     error_message: str | None
     started_at: datetime
     finished_at: datetime | None
+    warnings: tuple[str, ...] = ()
+    result_metadata: dict | None = None
 
 
 @dataclass(frozen=True, slots=True)
