@@ -21,4 +21,4 @@ def normalize_hounsfield(volume: Volume, min_hu: float, max_hu: float) -> Volume
     clipped = np.clip(volume.pixel_array, min_hu, max_hu)
     scaled = (clipped - min_hu) / (max_hu - min_hu)
     # replace (no Volume(...)): conserva spacing y la geometria (direction/origin)
-    return replace(volume, pixel_array=scaled.astype(np.float32))
+    return replace(volume, pixel_array=scaled.astype(np.float32), value_kind="normalized")

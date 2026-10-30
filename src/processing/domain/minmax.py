@@ -31,7 +31,7 @@ def normalize_range(volume: Volume, min_value: float, max_value: float) -> Volum
     clipped = np.clip(volume.pixel_array, min_value, max_value)
     scaled = (clipped - min_value) / (max_value - min_value)
     # replace (no Volume(...)): conserva spacing y la geometria (direction/origin)
-    return replace(volume, pixel_array=scaled.astype(np.float32))
+    return replace(volume, pixel_array=scaled.astype(np.float32), value_kind="normalized")
 
 
 def normalize_minmax(volume: Volume) -> Volume:
@@ -46,6 +46,8 @@ def normalize_minmax(volume: Volume) -> Volume:
         # Volumen constante (o vacio) -- no hay contraste que mostrar de
         # todas formas; evita division por cero devolviendo todo en 0 en vez
         # de lanzar, un volumen "plano" es un resultado valido, no un error.
-        return replace(volume, pixel_array=np.zeros_like(array, dtype=np.float32))
+        return replace(
+            volume, pixel_array=np.zeros_like(array, dtype=np.float32), value_kind="normalized"
+        )
 
     return normalize_range(volume, minimum, maximum)

@@ -11,7 +11,7 @@ from processing.domain.entities import Volume
 
 class FakeVolumeProcessor:
     """No usa SimpleITK -- verifica solo la orquestacion del caso de uso
-    (cargar -> normalizar -> resamplear), no el procesamiento de imagen real."""
+    (cargar -> resamplear), no el procesamiento de imagen real."""
 
     def __init__(self) -> None:
         self.load_calls = 0
@@ -26,15 +26,13 @@ class FakeVolumeProcessor:
         return Volume(pixel_array=volume.pixel_array, spacing=(target_spacing_mm,) * 3)
 
 
-def test_orquesta_carga_normalizacion_y_resampling_por_nivel():
+def test_orquesta_carga_y_resampling_por_nivel_sin_normalizar():
     processor = FakeVolumeProcessor()
     use_case = ProcessDicomSeries(processor)
 
     result = use_case.execute(
         ProcessDicomSeriesInput(
             dicom_paths=[Path("a.dcm")],
-            min_hu=-1000.0,
-            max_hu=1000.0,
             detail_levels={"preview": 4.0, "full": 1.0},
         )
     )
@@ -43,12 +41,13 @@ def test_orquesta_carga_normalizacion_y_resampling_por_nivel():
     assert result["preview"].spacing == (4.0, 4.0, 4.0)
     assert result["full"].spacing == (1.0, 1.0, 1.0)
 
-    # la carga y normalizacion se hacen UNA sola vez, no una por nivel
+    # la carga se hace UNA sola vez, no una por nivel
     assert processor.load_calls == 1
     assert len(processor.resample_calls) == 2
-    # ambos resamples reciben el volumen YA normalizado (0..1), no el crudo (-1000..1000)
-    for normalized_input, _ in processor.resample_calls:
-        np.testing.assert_allclose(normalized_input.pixel_array.flatten(), [0.0, 1.0])
+    # plan E.1: ambos resamples reciben los HU reales, sin recortar ni normalizar
+    for hu_input, _ in processor.resample_calls:
+        np.testing.assert_allclose(hu_input.pixel_array.flatten(), [-1000.0, 1000.0])
+        assert hu_input.value_kind == "hu"
 
 
 def test_default_detail_levels_son_preview_y_full():
