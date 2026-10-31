@@ -30,8 +30,15 @@ class FakeStudyStatusRepository(StudyStatusRepository):
     def update_progress(self, processing_task_id: UUID, stage: str, progress_percent: int) -> None:
         self.progress_calls.append((processing_task_id, stage, progress_percent))
 
-    def mark_succeeded(self, study_id: UUID, processing_task_id: UUID) -> None:
+    def mark_succeeded(
+        self,
+        study_id: UUID,
+        processing_task_id: UUID,
+        warnings: tuple[str, ...] = (),
+        result_metadata: dict | None = None,
+    ) -> None:
         self.calls.append(("mark_succeeded", study_id, processing_task_id))
+        self.succeeded_with = {"warnings": warnings, "result_metadata": result_metadata}
 
     def mark_failed(self, study_id: UUID, processing_task_id: UUID, error_message: str) -> None:
         self.calls.append(("mark_failed", study_id, processing_task_id, error_message))

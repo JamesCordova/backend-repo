@@ -28,6 +28,7 @@ corriera fuera del proceso que sirve HTTP.
 
 import logging
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from uuid import UUID
 
@@ -51,7 +52,10 @@ from processing.infrastructure.db.postgres_study_status_repository import (
 )
 from processing.infrastructure.db.postgres_volume_repository import PostgresVolumeRepository
 from processing.infrastructure.dicom.simpleitk_volume_processor import SimpleItkVolumeProcessor
-from processing.infrastructure.dicom.simpleitk_volume_serializer import SimpleItkVolumeSerializer
+from processing.infrastructure.dicom.simpleitk_volume_serializer import (
+    SimpleItkVolumeSerializer,
+    output_dtype,
+)
 from processing.infrastructure.storage.local_filesystem_object_storage import (
     LocalFilesystemObjectStorage,
 )
@@ -124,14 +128,39 @@ def _finish_processing(
             storage_path=result_key,
             size_bytes=size_bytes,
         )
-    status_repo.mark_succeeded(study_id, processing_task_id)
-
     full_volume = volumes_by_level["full"]
+    metadata = result_metadata(volumes_by_level)
+    status_repo.mark_succeeded(
+        study_id, processing_task_id, warnings=full_volume.warnings, result_metadata=metadata
+    )
     return {
         "study_id": str(study_id),
         "detail_levels": list(volumes_by_level.keys()),
         "shape": list(full_volume.pixel_array.shape),
         "spacing": list(full_volume.spacing),
+        "warnings": list(full_volume.warnings),
+        "metadata": metadata,
+    }
+
+
+def result_metadata(volumes_by_level: dict[str, Volume]) -> dict:
+    """Lo que el frontend necesita saber del resultado sin adivinar (plan E.6):
+    que representan los valores (value_kind), con que tipo se guardaron y la
+    geometria de cada nivel. dims/spacing en orden (x, y, z) como en NIfTI."""
+    any_volume = next(iter(volumes_by_level.values()))
+    full = volumes_by_level.get("full", any_volume)
+    return {
+        "value_kind": any_volume.value_kind,
+        "dtype": output_dtype(any_volume),
+        "value_min": float(np.min(full.pixel_array)),
+        "value_max": float(np.max(full.pixel_array)),
+        "levels": {
+            level: {
+                "dims": [int(d) for d in volume.pixel_array.shape[::-1]],
+                "spacing_mm": [float(v) for v in volume.spacing[::-1]],
+            }
+            for level, volume in volumes_by_level.items()
+        },
     }
 
 
@@ -187,6 +216,9 @@ def _process_raw_volume(
     dtype: str,
     spacing: list[float],
     value_range: tuple[float, float] | None = None,
+    value_kind: str | None = None,
+    rescale: tuple[float, float] = (1.0, 0.0),
+    byte_order: str = "little",
 ) -> dict:
     """Camino de entrada alternativo a _process_study: un volumen .raw (sin
     cabecera, sin metadata) en vez de una serie DICOM -- el cliente ya
@@ -212,27 +244,44 @@ def _process_raw_volume(
             # asumir" que el resto del sistema.
             if dtype not in RAW_DTYPES:
                 raise ValueError(f"dtype no soportado: {dtype!r} (validos: {sorted(RAW_DTYPES)})")
-            numpy_dtype = RAW_DTYPES[dtype]
-            array: np.ndarray = np.fromfile(local_path, dtype=numpy_dtype)
+            if byte_order not in ("little", "big"):
+                raise ValueError(f"byte_order debe ser 'little' o 'big', llego {byte_order!r}")
+            numpy_dtype = np.dtype(RAW_DTYPES[dtype]).newbyteorder(
+                "<" if byte_order == "little" else ">"
+            )
+            # Tamano verificado en BYTES antes de leer (plan E.4): comparar cantidad de
+            # elementos despues de np.fromfile dejaba pasar bytes sobrantes que no
+            # completan un elemento.
             expected_voxels = dims[0] * dims[1] * dims[2]
-            if array.size != expected_voxels:
+            expected_bytes = expected_voxels * numpy_dtype.itemsize
+            actual_bytes = local_path.stat().st_size
+            if actual_bytes != expected_bytes:
                 raise ValueError(
-                    f"el archivo tiene {array.size} valores de tipo {dtype}, "
-                    f"pero dims={dims} espera {expected_voxels}"
+                    f"el archivo pesa {actual_bytes} bytes, pero dims={dims} con dtype={dtype} "
+                    f"espera {expected_bytes} bytes"
                 )
+            array = np.fromfile(local_path, dtype=numpy_dtype).astype(np.float32)
+            if not np.all(np.isfinite(array)):
+                raise ValueError("el volumen contiene valores NaN o infinitos")
             raw_volume = Volume(
-                pixel_array=array.reshape(dims).astype(np.float32),
+                pixel_array=array.reshape(dims),
                 spacing=(float(spacing[0]), float(spacing[1]), float(spacing[2])),
             )
-            normalized = (
-                normalize_range(raw_volume, value_range[0], value_range[1])
-                if value_range is not None
-                else normalize_minmax(raw_volume)
-            )
+            if value_kind == "hu":
+                slope, intercept = rescale
+                hu = raw_volume.pixel_array * slope + intercept
+                prepared = replace(raw_volume, pixel_array=hu.astype(np.float32),
+                                   value_kind="hu", warnings=suspicious_hu_warnings(hu))
+            else:
+                prepared = (
+                    normalize_range(raw_volume, value_range[0], value_range[1])
+                    if value_range is not None
+                    else normalize_minmax(raw_volume)
+                )
 
             processor = SimpleItkVolumeProcessor()
             volumes_by_level = {
-                level: processor.resample_to_isotropic(normalized, spacing_mm)
+                level: processor.resample_to_isotropic(prepared, spacing_mm)
                 for level, spacing_mm in DEFAULT_DETAIL_LEVELS.items()
             }
 
@@ -244,6 +293,79 @@ def _process_raw_volume(
         logger.exception("fallo procesando volumen raw %s", study_id_str)
         status_repo.mark_failed(study_id, processing_task_id, str(exc))
         raise
+
+
+def suspicious_hu_warnings(hu: np.ndarray) -> tuple[str, ...]:
+    """CP-F09: un RAW declarado en HU con el orden de bytes o el tipo equivocado da
+    valores absurdos. No se rechaza (puede ser un dato raro valido), se advierte."""
+    outside = float(np.mean((hu < -2000) | (hu > 5000)))
+    if outside > 0.05:
+        message = (
+            f"rango de intensidades sospechoso: {outside:.0%} de los voxeles fuera de "
+            "[-2000, 5000] HU (posible orden de bytes o tipo de dato incorrecto)"
+        )
+        return (message,)
+    return ()
+
+
+def _process_nifti(
+    status_repo: StudyStatusRepository,
+    processor: VolumeProcessor,
+    storage: ObjectStorage,
+    volumes: VolumeRepository,
+    serializer: VolumeSerializer,
+    study_id_str: str,
+    nifti_object_key: str,
+    value_kind: str = "auto",
+) -> dict:
+    """Camino NIfTI (plan E.5): la cabecera trae dims, spacing, orientacion y
+    escala, asi que el cliente solo dice como interpretar los valores:
+    "hu", "normalized" o "auto" (HU si el minimo es < -500, como un CT con aire)."""
+    study_id = UUID(study_id_str)
+    logger.info("procesando NIfTI %s", study_id_str)
+    processing_task_id = status_repo.start_processing(study_id)
+    try:
+        with tempfile.TemporaryDirectory(prefix="axial-nifti-") as tmp_dir:
+            status_repo.update_progress(processing_task_id, "downloading_dicom", 10)
+            local_path = Path(tmp_dir) / Path(nifti_object_key).name
+            storage.download_to(nifti_object_key, local_path)
+
+            status_repo.update_progress(processing_task_id, "processing", 40)
+            volume = processor.load_nifti(local_path)
+            is_hu = value_kind == "hu" or (
+                value_kind == "auto" and float(np.min(volume.pixel_array)) < -500
+            )
+            if is_hu:
+                prepared = replace(
+                    volume, value_kind="hu",
+                    warnings=volume.warnings + suspicious_hu_warnings(volume.pixel_array),
+                )
+            else:
+                prepared = normalize_minmax(volume)
+            volumes_by_level = {
+                level: processor.resample_to_isotropic(prepared, spacing_mm)
+                for level, spacing_mm in DEFAULT_DETAIL_LEVELS.items()
+            }
+            return _finish_processing(
+                status_repo, storage, volumes, serializer,
+                processing_task_id, study_id, volumes_by_level, tmp_dir,
+            )
+    except Exception as exc:
+        logger.exception("fallo procesando NIfTI %s", study_id_str)
+        status_repo.mark_failed(study_id, processing_task_id, str(exc))
+        raise
+
+
+def mark_study_crashed(study_id: str) -> None:
+    """El proceso de procesamiento murio sin poder registrar el fallo (ej. el
+    sistema operativo lo mato por memoria): se marca el intento en curso como
+    fallido para que el estudio no quede en "processing" para siempre."""
+    status_repo = PostgresStudyStatusRepository(settings.database_url_sync)
+    status_repo.fail_running(
+        UUID(study_id),
+        "el procesamiento se interrumpio de forma abrupta (posible falta de memoria); "
+        "revisa el tamano y el espaciado del volumen",
+    )
 
 
 def _build_adapters() -> tuple[
@@ -296,6 +418,9 @@ def run_raw_volume_processing(
     dtype: str,
     spacing: list[float],
     value_range: list[float] | None = None,
+    value_kind: str | None = None,
+    rescale: list[float] | None = None,
+    byte_order: str = "little",
 ) -> dict:
     """Idem `run_dicom_processing` para el camino .raw."""
     status_repo, volume_repo, storage = _build_adapters()
@@ -303,4 +428,16 @@ def run_raw_volume_processing(
     return _process_raw_volume(
         status_repo, storage, volume_repo, serializer, study_id, raw_object_key, dims, dtype,
         spacing, value_range=(value_range[0], value_range[1]) if value_range is not None else None,
+        value_kind=value_kind,
+        rescale=(rescale[0], rescale[1]) if rescale is not None else (1.0, 0.0),
+        byte_order=byte_order,
+    )
+
+
+def run_nifti_processing(study_id: str, nifti_object_key: str, value_kind: str = "auto") -> dict:
+    """Idem `run_dicom_processing` para el camino NIfTI."""
+    status_repo, volume_repo, storage = _build_adapters()
+    return _process_nifti(
+        status_repo, SimpleItkVolumeProcessor(), storage, volume_repo,
+        SimpleItkVolumeSerializer(), study_id, nifti_object_key, value_kind,
     )
