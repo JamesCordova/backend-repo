@@ -138,3 +138,34 @@ async def test_enqueue_raw_processing_sin_value_range_pasa_none(monkeypatch):
         assert calls == [None]
     finally:
         pool.shutdown(wait=True)
+
+
+def _die(_study_id: str) -> None:
+    """Simula al sistema operativo matando el proceso (ej. por memoria)."""
+    import os
+
+    os._exit(1)
+
+
+async def test_si_un_proceso_hijo_muere_el_pool_se_repone_y_el_estudio_se_marca_fallido(
+    tmp_path, monkeypatch
+):
+    from infrastructure.queue.process_pool_holder import ProcessPoolHolder
+
+    crashed: list[str] = []
+    monkeypatch.setattr(queue_module, "mark_study_crashed", crashed.append)
+    holder = ProcessPoolHolder(max_workers=1)
+    try:
+        queue = InProcessTaskQueue(holder)
+        first_pool = holder.pool
+        queue._submit(_die, "estudio-que-revienta")
+        await _wait_until(lambda: holder.renewals == 1 and crashed, timeout_seconds=30)
+        assert crashed == ["estudio-que-revienta"]
+        assert holder.pool is not first_pool
+
+        # El pool nuevo funciona: un trabajo normal se procesa.
+        marker = tmp_path / "despues.txt"
+        queue._submit(_write_marker, str(marker))
+        await _wait_until(marker.exists, timeout_seconds=30)
+    finally:
+        holder.shutdown(wait=True)
