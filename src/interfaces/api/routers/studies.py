@@ -11,6 +11,10 @@ from application.errors import (
     StudyNotFoundError,
     VolumeNotReadyError,
 )
+from application.use_cases.confirm_nifti_upload import (
+    ConfirmNiftiUpload,
+    ConfirmNiftiUploadInput,
+)
 from application.use_cases.confirm_raw_volume_upload import (
     ConfirmRawVolumeUpload,
     ConfirmRawVolumeUploadInput,
@@ -23,6 +27,7 @@ from application.use_cases.upload_study import UploadStudy, UploadStudyInput
 from application.use_cases.upload_study_file import UploadStudyFile, UploadStudyFileInput
 from domain.entities import ProcessingTask, Study, User
 from interfaces.api.deps import (
+    get_confirm_nifti_upload_use_case,
     get_confirm_raw_volume_upload_use_case,
     get_confirm_study_upload_use_case,
     get_current_user,
@@ -33,6 +38,7 @@ from interfaces.api.deps import (
     get_upload_study_use_case,
 )
 from interfaces.api.schemas.study import (
+    ConfirmNiftiUploadRequest,
     ConfirmRawUploadRequest,
     ConfirmUploadRequest,
     StudyResponse,
@@ -52,6 +58,8 @@ def _to_response(study: Study, processing_task: ProcessingTask | None = None) ->
         stage=processing_task.stage if processing_task else None,
         progress_percent=processing_task.progress_percent if processing_task else None,
         error_message=processing_task.error_message if processing_task else None,
+        warnings=list(processing_task.warnings) if processing_task else [],
+        metadata=processing_task.result_metadata if processing_task else None,
     )
 
 
@@ -148,6 +156,41 @@ async def confirmar_subida_raw(
                 spacing=body.spacing,
                 requesting_user_id=current_user.id,
                 value_range=body.value_range,
+                value_kind=body.value_kind,
+                rescale=body.rescale,
+                byte_order=body.byte_order,
+            )
+        )
+    except StudyNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Estudio no encontrado") from exc
+    except StudyAccessDeniedError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "No tienes acceso a este estudio") from exc
+    except MissingUploadedFileError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, f"Falta subir: {exc}"
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    return _to_response(study)
+
+
+@router.post("/{study_id}/confirmar-subida-nifti", response_model=StudyResponse)
+async def confirmar_subida_nifti(
+    study_id: UUID,
+    body: ConfirmNiftiUploadRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    use_case: Annotated[ConfirmNiftiUpload, Depends(get_confirm_nifti_upload_use_case)],
+) -> StudyResponse:
+    """Tercer camino de entrada (plan E.5): el .nii / .nii.gz se sube con el
+    mismo PUT /estudios/{id}/archivos/{filename} y aca se confirma. Un NIfTI 4D
+    se procesa con su primer volumen y queda registrada una advertencia."""
+    try:
+        study = await use_case.execute(
+            ConfirmNiftiUploadInput(
+                study_id=study_id,
+                filename=body.filename,
+                requesting_user_id=current_user.id,
+                value_kind=body.value_kind,
             )
         )
     except StudyNotFoundError as exc:

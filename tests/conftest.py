@@ -120,6 +120,8 @@ class FakeTaskQueue(TaskQueue):
     def __init__(self) -> None:
         self.enqueued: list[tuple[UUID, list[str]]] = []
         self.enqueued_raw: list[tuple] = []
+        self.raw_options: list[dict] = []
+        self.enqueued_nifti: list[tuple[UUID, str, str]] = []
 
     def enqueue_processing(self, study_id: UUID, dicom_object_keys: list[str]) -> None:
         self.enqueued.append((study_id, dicom_object_keys))
@@ -132,8 +134,19 @@ class FakeTaskQueue(TaskQueue):
         dtype: str,
         spacing: list[float],
         value_range: tuple[float, float] | None = None,
+        value_kind: str | None = None,
+        rescale: tuple[float, float] | None = None,
+        byte_order: str = "little",
     ) -> None:
         self.enqueued_raw.append((study_id, raw_object_key, dims, dtype, spacing, value_range))
+        self.raw_options.append(
+            {"value_kind": value_kind, "rescale": rescale, "byte_order": byte_order}
+        )
+
+    def enqueue_nifti_processing(
+        self, study_id: UUID, nifti_object_key: str, value_kind: str = "auto"
+    ) -> None:
+        self.enqueued_nifti.append((study_id, nifti_object_key, value_kind))
 
 
 class FakeObjectStorage(ObjectStorage):

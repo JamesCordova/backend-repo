@@ -31,6 +31,12 @@ class ConfirmRawVolumeUploadInput:
     # Opcional -- ver TaskQueue.enqueue_raw_processing. None (default) deja
     # que el worker use min-max automatico en vez de una ventana declarada.
     value_range: tuple[float, float] | None = None
+    # Plan E.1/E.4: "hu" si los valores (con rescale = (slope, intercept)) son
+    # Hounsfield units -> se guardan como int16 sin normalizar. None = escala
+    # desconocida, se normaliza como antes.
+    value_kind: str | None = None
+    rescale: tuple[float, float] | None = None
+    byte_order: str = "little"
 
 
 class ConfirmRawVolumeUpload:
@@ -68,11 +74,25 @@ class ConfirmRawVolumeUpload:
                 f"value_range[0] debe ser menor que value_range[1], llego {data.value_range}"
             )
 
+        if data.value_kind not in (None, "hu"):
+            raise ValueError(f"value_kind debe ser 'hu' u omitirse, llego {data.value_kind!r}")
+        if data.byte_order not in ("little", "big"):
+            raise ValueError(f"byte_order debe ser 'little' o 'big', llego {data.byte_order!r}")
+        if data.rescale is not None and data.rescale[0] == 0:
+            raise ValueError("rescale: la pendiente no puede ser 0")
+
         key = object_key_for(data.study_id, data.filename)
         if not await self._storage.exists(key):
             raise MissingUploadedFileError(key)
 
-        self._tasks.enqueue_raw_processing(
-            study.id, key, list(data.dims), data.dtype, list(data.spacing), data.value_range
-        )
+        if data.value_kind is None and data.rescale is None and data.byte_order == "little":
+            # Llamada identica a la de antes: los clientes viejos no cambian nada.
+            self._tasks.enqueue_raw_processing(
+                study.id, key, list(data.dims), data.dtype, list(data.spacing), data.value_range
+            )
+        else:
+            self._tasks.enqueue_raw_processing(
+                study.id, key, list(data.dims), data.dtype, list(data.spacing), data.value_range,
+                value_kind=data.value_kind, rescale=data.rescale, byte_order=data.byte_order,
+            )
         return study

@@ -4,7 +4,6 @@ app.dependency_overrides para inyectar fakes en su lugar, sin tocar el resto
 del codigo de produccion.
 """
 
-from concurrent.futures import ProcessPoolExecutor
 from typing import Annotated
 from uuid import UUID
 
@@ -25,6 +24,7 @@ from application.ports.task_queue import TaskQueue
 from application.ports.token_service import InvalidTokenError, TokenService
 from application.ports.user_repository import UserRepository
 from application.ports.volume_repository import VolumeRepository
+from application.use_cases.confirm_nifti_upload import ConfirmNiftiUpload
 from application.use_cases.confirm_raw_volume_upload import ConfirmRawVolumeUpload
 from application.use_cases.confirm_study_upload import ConfirmStudyUpload
 from application.use_cases.end_session import EndSession
@@ -56,6 +56,7 @@ from infrastructure.db.sqlalchemy_user_repository import SqlAlchemyUserRepositor
 from infrastructure.db.sqlalchemy_volume_repository import SqlAlchemyVolumeRepository
 from infrastructure.ids.uuid7_id_generator import Uuid7IdGenerator
 from infrastructure.queue.in_process_task_queue import InProcessTaskQueue
+from infrastructure.queue.process_pool_holder import ProcessPoolHolder
 from infrastructure.security.bcrypt_password_hasher import BcryptPasswordHasher
 from infrastructure.security.jose_token_service import JoseTokenService
 from infrastructure.storage.local_filesystem_object_storage import LocalFilesystemObjectStorage
@@ -94,7 +95,10 @@ object_storage = _build_object_storage()
 # la app -- ver lifespan(). Reemplaza al proceso `celery worker` separado que
 # tenia worker-repo: aqui el "worker" es este pool, dentro del mismo proceso
 # que sirve HTTP (ver infrastructure/queue/in_process_task_queue.py).
-process_pool = ProcessPoolExecutor(max_workers=settings.processing_workers)
+# ProcessPoolHolder en vez del executor directo: si un proceso hijo muere de
+# golpe (ej. sin memoria) el pool se repone solo en vez de quedar roto hasta
+# reiniciar la app (ver infrastructure/queue/process_pool_holder.py).
+process_pool = ProcessPoolHolder(max_workers=settings.processing_workers)
 
 
 async def get_user_repository(
@@ -157,6 +161,14 @@ def get_confirm_raw_volume_upload_use_case(
     tasks: Annotated[TaskQueue, Depends(get_task_queue)],
 ) -> ConfirmRawVolumeUpload:
     return ConfirmRawVolumeUpload(studies, storage, tasks)
+
+
+def get_confirm_nifti_upload_use_case(
+    studies: Annotated[StudyRepository, Depends(get_study_repository)],
+    storage: Annotated[ObjectStorage, Depends(get_object_storage)],
+    tasks: Annotated[TaskQueue, Depends(get_task_queue)],
+) -> ConfirmNiftiUpload:
+    return ConfirmNiftiUpload(studies, storage, tasks)
 
 
 async def get_processing_task_repository(

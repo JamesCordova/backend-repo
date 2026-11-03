@@ -523,3 +523,104 @@ def test_confirmar_subida_raw_de_estudio_ajeno_devuelve_403(client: TestClient):
     )
 
     assert response.status_code == 403
+
+
+# --- Plan E.1/E.5/E.6: NIfTI, RAW en HU, advertencias y metadatos ---------------------------
+
+def _subir(client: TestClient, token: str, study_id: str, filename: str, data: bytes = b"x" * 8):
+    return client.put(
+        f"/estudios/{study_id}/archivos/{filename}",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": (filename, data)},
+    )
+
+
+def test_confirmar_subida_nifti_encola_el_procesamiento(client: TestClient, task_queue):
+    token = _login(client)
+    study = _crear_estudio(client, token, name="Cabeza NIfTI")
+    assert _subir(client, token, study["id"], "cabeza.nii.gz").status_code == 204
+
+    response = client.post(
+        f"/estudios/{study['id']}/confirmar-subida-nifti",
+        json={"filename": "cabeza.nii.gz", "value_kind": "hu"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    (study_id, key, value_kind), = task_queue.enqueued_nifti
+    assert str(study_id) == study["id"] and key.endswith("cabeza.nii.gz") and value_kind == "hu"
+
+
+def test_confirmar_subida_nifti_rechaza_otra_extension(client: TestClient, task_queue):
+    token = _login(client)
+    study = _crear_estudio(client, token)
+    _subir(client, token, study["id"], "volumen.raw")
+
+    response = client.post(
+        f"/estudios/{study['id']}/confirmar-subida-nifti",
+        json={"filename": "volumen.raw"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 422
+    assert task_queue.enqueued_nifti == []
+
+
+def test_confirmar_subida_nifti_sin_archivo_devuelve_422(client: TestClient, task_queue):
+    token = _login(client)
+    study = _crear_estudio(client, token)
+    response = client.post(
+        f"/estudios/{study['id']}/confirmar-subida-nifti",
+        json={"filename": "nada.nii"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 422
+
+
+def test_raw_declarado_en_hu_pasa_las_opciones_nuevas(client: TestClient, task_queue):
+    token = _login(client)
+    study = _crear_estudio(client, token)
+    _subir(client, token, study["id"], "stent.raw")
+
+    response = client.post(
+        f"/estudios/{study['id']}/confirmar-subida-raw",
+        json={"filename": "stent.raw", "dims": [2, 2, 2], "dtype": "uint16",
+              "spacing": [1.0, 1.0, 1.0], "value_kind": "hu", "rescale": [1.0, -1024.0],
+              "byte_order": "big"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert task_queue.raw_options == [
+        {"value_kind": "hu", "rescale": (1.0, -1024.0), "byte_order": "big"}
+    ]
+
+
+def test_obtener_estudio_expone_advertencias_y_metadatos(
+    client: TestClient, processing_task_repository
+):
+    token = _login(client)
+    created = _crear_estudio(client, token)
+    metadata = {"value_kind": "hu", "dtype": "int16", "levels": {"full": {"dims": [2, 2, 2]}}}
+    processing_task_repository.seed(
+        ProcessingTask(
+            id=UUID(int=501),
+            study_id=UUID(created["id"]),
+            attempt_number=1,
+            status="succeeded",
+            stage="done",
+            progress_percent=100,
+            error_message=None,
+            started_at=datetime.now(UTC),
+            finished_at=datetime.now(UTC),
+            warnings=("faltan 1 corte(s); se remuestreo a 2.000 mm uniforme",),
+            result_metadata=metadata,
+        )
+    )
+
+    body = client.get(
+        f"/estudios/{created['id']}", headers={"Authorization": f"Bearer {token}"}
+    ).json()
+
+    assert body["warnings"] == ["faltan 1 corte(s); se remuestreo a 2.000 mm uniforme"]
+    assert body["metadata"] == metadata

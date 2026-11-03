@@ -257,6 +257,44 @@ docker compose up -d --build && curl http://localhost:8000/health
 uv run pytest tests/integration tests/processing/integration -v
 ```
 
+## Entrada, validación y formato de salida (plan de implementación E)
+
+Tres caminos de entrada, mismo `PUT /estudios/{id}/archivos/{filename}` para
+subir y un `POST` para confirmar:
+
+| Entrada | Confirmación | Validación |
+| --- | --- | --- |
+| Serie DICOM | `confirmar-subida` | una sola serie (`SeriesInstanceUID`, si no: rechazo listando las series), `Modality == CT`, cortes ordenados por `ImagePositionPatient` proyectada sobre la normal (no por nombre de archivo), cortes duplicados → rechazo, **corte faltante o separación no uniforme → se remuestrea a separación uniforme y queda una advertencia** |
+| RAW | `confirmar-subida-raw` | tamaño en **bytes** antes de leer, NaN/inf → rechazo; opcionales: `value_kind: "hu"` + `rescale: [pendiente, intercepto]` (HU = valor·pendiente + intercepto), `byte_order: "little" \| "big"`; si se declara HU y > 5 % de los vóxeles cae fuera de [−2000, 5000] HU → advertencia de rango sospechoso (orden de bytes o tipo mal declarado) |
+| NIfTI (`.nii`, `.nii.gz`) | `confirmar-subida-nifti` `{filename, value_kind: "auto" \| "hu" \| "normalized"}` | leído con **nibabel** (firma, tamaño contra la cabecera, `scl_slope`/`scl_inter`, unidades); **4D → se procesa el primer volumen con advertencia**; SimpleITK no se usa para leer NIfTI porque aceptaba en silencio archivos dañados/truncados y se colgaba con un 4D real |
+
+**Salida** (`results/{id}/{preview,full}.nii.gz`): siempre en la **grilla
+canónica** (dirección identidad de ITK, LPS; reorientada en el mismo
+`Resample` del remuestreo isotrópico, sirve también para series oblicuas) y:
+
+- `value_kind = "hu"` (DICOM, RAW declarado en HU, NIfTI de CT): **int16 en
+  HU reales, sin recortar** (el hueso cortical > 1000 HU ya no se satura; la
+  mitad de bytes que float32). Fuera del volumen original se rellena con aire
+  (−1024).
+- `value_kind = "normalized"` (escala sin unidad conocida): float32 en [0, 1].
+
+`GET /estudios/{id}` devuelve además (campos opcionales, no rompen clientes
+viejos) `warnings` (lista) y `metadata` (`value_kind`, `dtype`, rango y
+dims/spacing por nivel). Se guardan en `processing_tasks.warnings` y
+`processing_tasks.result_metadata` (migración `8c1f4e2a9b70`).
+
+**Robustez del procesamiento:** un nivel que a 1 mm superaría 2×10⁸ vóxeles se
+rechaza con un mensaje claro (una cabecera con unidades absurdas pedía 8×10⁹ y
+el sistema operativo mataba el proceso). Y si un proceso hijo muere igual, el
+pool se repone solo (`infrastructure/queue/process_pool_holder.py`) y el
+estudio queda `failed` con el motivo, en vez de quedar en `processing` para
+siempre y romper los siguientes procesamientos.
+
+Verificado contra el stack real (Docker) con los fantasmas y datos de
+`tools/`: los casos CP-F02, F03, F05, F07, F08, F09, serie mezclada, no CT y
+4D se comportan como dice la tabla. `uv run pytest tests/unit tests/api
+tests/processing/unit` → 210 tests.
+
 ## Qué se pierde vs. Celery+Redis (léelo antes de decidir)
 
 - **Sin reintentos automáticos.** Celery puede reintentar una tarea fallida

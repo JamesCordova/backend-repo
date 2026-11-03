@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -29,6 +30,19 @@ class ConfirmRawUploadRequest(BaseModel):
     # el worker usa min-max automatico sobre los propios datos (ver
     # domain/minmax.py en worker-repo).
     value_range: tuple[float, float] | None = None
+    # Plan E.1/E.4 (opcionales, no rompen clientes viejos): "hu" si los valores
+    # son Hounsfield units (con rescale = (pendiente, intercepto), como el
+    # RescaleSlope/RescaleIntercept de DICOM) -> se guardan en int16 sin
+    # normalizar; byte_order del archivo.
+    value_kind: Literal["hu"] | None = None
+    rescale: tuple[float, float] | None = None
+    byte_order: Literal["little", "big"] = "little"
+
+
+class ConfirmNiftiUploadRequest(BaseModel):
+    filename: str = Field(min_length=1)
+    # "auto": HU si el minimo es < -500 (aire de un CT); si no, se normaliza.
+    value_kind: Literal["auto", "hu", "normalized"] = "auto"
 
 
 class StudyResponse(BaseModel):
@@ -46,3 +60,9 @@ class StudyResponse(BaseModel):
     # processing_tasks.error_message pero antes nunca llegaba hasta aca, asi
     # que un cliente no tenia forma de saber POR QUE fallo, solo que fallo.
     error_message: str | None = None
+    # Plan E.6: advertencias del procesamiento (ej. cortes remuestreados por
+    # separacion no uniforme, NIfTI 4D reducido) y metadatos del volumen
+    # resultante: value_kind ("hu" | "normalized"), dtype, rango y dims/spacing
+    # por nivel de detalle. None/[] mientras no termine el procesamiento.
+    warnings: list[str] = Field(default_factory=list)
+    metadata: dict | None = None
