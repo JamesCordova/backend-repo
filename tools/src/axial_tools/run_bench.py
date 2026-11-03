@@ -27,6 +27,7 @@ Formato del plan (JSON):
   "fps_reps": 5,
   "load_visits": 10,
   "load_warm": 1,
+  "networks": ["local", "fast4g"],
   "capture_configs": "REF,C0,C1,C2,C3,C4,C3@1,C3@2",
   "timeout_s": 1800,
   "views": "bench/views.json"   (opcional; por defecto el del frontend)
@@ -56,6 +57,20 @@ FIREFOX_PREFS = {"layout.frame_rate": 0, "webgl.force-enabled": True}
 # Configuracion > Pantalla > Graficos de Windows.
 PROFILE_GPU_FLAGS = {"A": "--force_low_power_gpu", "B": "--force_high_performance_gpu"}
 
+# Lienzo fijo de medicion (decision 2026-11-28: resolucion fija, no "ventana maximizada",
+# para que todas las mediciones dibujen los mismos pixeles). Debe coincidir con
+# fps.width/height de volume-renderer-ts/public/bench/views.json.
+VIEWPORT = {"width": 1920, "height": 1080}
+
+# Red limitada (Tabla 12): preset "Fast 4G" de Chrome DevTools -- 9 Mbps y 1,5 Mbps
+# por 0,9 de eficiencia, latencia 60 ms x 2,75. Se aplica por CDP (solo Chromium/Edge).
+NETWORK_PROFILES = {
+    "local": None,
+    "fast4g": {"offline": False, "latency": 60 * 2.75,
+               "downloadThroughput": 9_000_000 / 8 * 0.9,
+               "uploadThroughput": 1_500_000 / 8 * 0.9},
+}
+
 
 def login(api_url: str, email: str, password: str) -> str:
     req = urllib.request.Request(
@@ -76,13 +91,18 @@ def launch(p: Playwright, browser: str, profile: str, select_gpu: bool) -> Brows
     return p.chromium.launch(headless=False, channel=channel, args=args)
 
 
-def run_page(browser: Browser, url: str, timeout_s: float, log_path: Path) -> tuple[dict, dict]:
-    context = browser.new_context(viewport={"width": 1280, "height": 720}, device_scale_factor=1)
+def run_page(browser: Browser, url: str, timeout_s: float, log_path: Path,
+             network: dict | None = None) -> tuple[dict, dict]:
+    context = browser.new_context(viewport=VIEWPORT, device_scale_factor=1)
     page = context.new_page()
     logs: list[str] = []
     page.on("console", lambda m: logs.append(f"[{m.type}] {m.text}"))
     page.on("pageerror", lambda e: logs.append(f"[pageerror] {e}"))
     try:
+        if network is not None:
+            cdp = context.new_cdp_session(page)
+            cdp.send("Network.enable")
+            cdp.send("Network.emulateNetworkConditions", network)
         page.goto(url)
         page.wait_for_function("window.__benchDone === true", timeout=timeout_s * 1000, polling=1000)
         result = page.evaluate("window.__benchResult")
@@ -122,9 +142,12 @@ def jobs(plan: dict):
             source = {"study": vol["study"], "lod": lod} if "study" in vol else {"url": vol["url"]}
             for mode in plan.get("modes", ["load", "fps", "capture"]):
                 if mode == "load":
-                    for visit in range(plan.get("load_visits", 10)):
-                        yield vol["key"], lod, mode, f"load__v{visit:02d}", {
-                            **source, "warm": plan.get("load_warm", 1)}, {"visit": visit}
+                    for network in plan.get("networks", ["local"]):
+                        prefix = "load" if network == "local" else f"load_{network}"
+                        for visit in range(plan.get("load_visits", 10)):
+                            yield vol["key"], lod, mode, f"{prefix}__v{visit:02d}", {
+                                **source, "warm": plan.get("load_warm", 1)}, {
+                                "visit": visit, "network": network}
                 elif mode == "fps":
                     for cfg in plan.get("fps_configs", ["C0", "C1", "C2", "C3", "C4"]):
                         tag = cfg if "@" in cfg else f"{cfg}@0.5"
@@ -179,7 +202,15 @@ def main(argv: list[str] | None = None) -> None:
             url = urljoin(base_url, "?" + urlencode(query))
             started = time.time()
             print(f"  {volume} {lod} {name} ...", end="", flush=True)
-            result, images = run_page(browser, url, plan.get("timeout_s", 1800), folder / f"{name}.log")
+            network_name = extra.get("network", "local")
+            network = {**NETWORK_PROFILES, **plan.get("network_profiles", {})}.get(network_name)
+            if network is not None and args.browser == "firefox":
+                print(f"  {volume} {lod} {name}: Firefox no permite limitar la red por CDP, se omite")
+                continue
+            result, images = run_page(browser, url, plan.get("timeout_s", 1800),
+                                      folder / f"{name}.log", network)
+            if network is not None:
+                extra = {**extra, "network_conditions": network}
             runner = {"browser": args.browser, "browserVersion": version, "profile": args.profile,
                       "volume": volume, "lod": lod, "mode": mode, "seconds": round(time.time() - started, 1),
                       **extra}

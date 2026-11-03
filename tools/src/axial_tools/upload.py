@@ -23,12 +23,12 @@ from pathlib import Path
 
 from axial_tools.datasets import by_id
 
-# RAW con parametros conocidos (de su .nhdr). value_range: ventana en los valores almacenados
-# que equivale a HU [-1000, 1000] -- la misma que el backend usa para DICOM, asi el frontend
-# interpreta igual ambos caminos.
+# RAW con parametros conocidos (de su .nhdr). El stent guarda HU + 1024 en uint16: se declara
+# como HU con rescale (1, -1024), igual que el RescaleIntercept de un DICOM (plan E.1).
 RAW_PARAMS = {
     "klacansky_stent": {"file": "stent_512x512x174_uint16.raw", "dims": [174, 512, 512],
-                        "dtype": "uint16", "spacing": [3.2, 0.8398, 0.8398], "value_range": [24, 2024]},
+                        "dtype": "uint16", "spacing": [3.2, 0.8398, 0.8398],
+                        "value_kind": "hu", "rescale": [1.0, -1024.0]},
 }
 
 
@@ -88,7 +88,7 @@ def wait_ready(api: Api, study_id: str, timeout_s: float = 1800) -> dict:
     raise TimeoutError(study_id)
 
 
-def upload(api: Api, dataset_id: str, cache: Path) -> dict:
+def upload(api: Api, dataset_id: str, cache: Path, converted: Path) -> dict:
     ds = by_id(dataset_id)
     study = api.call("POST", "/estudios", body={"name": f"{dataset_id} ({ds.region})"})
     sid = study["id"]
@@ -105,12 +105,20 @@ def upload(api: Api, dataset_id: str, cache: Path) -> dict:
         api.put_file(sid, cache / dataset_id / p["file"])
         api.call("POST", f"/estudios/{sid}/confirmar-subida-raw", body={
             "filename": p["file"], "dims": p["dims"], "dtype": p["dtype"], "spacing": p["spacing"],
-            "value_range": p["value_range"]})
+            "value_kind": p["value_kind"], "rescale": p["rescale"]})
     else:
-        raise SystemExit(f"{dataset_id}: el backend solo acepta DICOM o RAW (NIfTI pendiente, plan E.5)")
+        # NIfTI (plan E.5): el que genero axial-datasets (ya en HU si la fuente lo estaba).
+        nifti = converted / f"{dataset_id}.nii.gz"
+        if not nifti.exists():
+            raise SystemExit(f"{dataset_id}: falta {nifti}; corre axial-datasets fetch primero")
+        api.put_file(sid, nifti)
+        api.call("POST", f"/estudios/{sid}/confirmar-subida-nifti",
+                 body={"filename": nifti.name, "value_kind": "hu" if ds.hu_offset is not None
+                       else "normalized"})
     uploaded = time.time()
     final = wait_ready(api, sid)
     return {"study_id": sid, "status": final["status"], "error": final.get("error_message"),
+            "warnings": final.get("warnings", []), "metadata": final.get("metadata"),
             "upload_s": round(uploaded - started, 1), "processing_s": round(time.time() - uploaded, 1),
             "region": ds.region}
 
@@ -119,6 +127,8 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--api", default="http://localhost:8000")
     parser.add_argument("--datasets", type=Path, default=Path("out/datasets_cache"))
+    parser.add_argument("--converted", type=Path, default=Path("out/datasets"),
+                        help="NIfTI convertidos por axial-datasets (camino NIfTI)")
     parser.add_argument("--only", required=True, help="ids del catalogo, separados por coma")
     parser.add_argument("--out", type=Path, default=Path("out/studies.json"))
     parser.add_argument("--creds", type=Path, default=Path("out/backend_user.json"))
@@ -129,10 +139,13 @@ def main(argv: list[str] | None = None) -> None:
     studies = json.loads(args.out.read_text(encoding="utf-8")) if args.out.exists() else {}
     for dataset_id in args.only.split(","):
         print(f"{dataset_id} ...", end="", flush=True)
-        studies[dataset_id] = upload(api, dataset_id, args.datasets)
+        studies[dataset_id] = upload(api, dataset_id, args.datasets, args.converted)
         s = studies[dataset_id]
+        meta = s.get("metadata") or {}
         print(f" {s['status']} (subida {s['upload_s']} s, procesamiento {s['processing_s']} s)"
-              + (f" ERROR: {s['error']}" if s["error"] else ""))
+              + (f" {meta.get('value_kind')}/{meta.get('dtype')}" if meta else "")
+              + (f" ERROR: {s['error']}" if s["error"] else "")
+              + "".join(f"\n    advertencia: {w}" for w in s.get("warnings") or []))
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(studies, indent=2), encoding="utf-8")
 

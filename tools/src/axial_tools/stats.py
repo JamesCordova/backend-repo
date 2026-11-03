@@ -172,26 +172,30 @@ def load_table(results: list[BenchResult]) -> tuple[list[dict], list[dict]]:
         if r.mode != "load" or "loads" not in r.data:
             continue
         visit = r.runner.get("visit", 0)
+        network = r.runner.get("network", "local")
         for ld in r.data["loads"]:
             marks = ld.get("marks", {})
-            rows.append({**r.key(), "visita": visit, "tipo": "frio" if ld["cold"] else "caliente",
+            rows.append({**r.key(), "red": network, "visita": visit,
+                         "tipo": "frio" if ld["cold"] else "caliente",
                          "total_ms": ld["totalMs"], **{f"marca_{k}": v for k, v in marks.items()},
                          "bytes": ld.get("bytes"), "transfer_size": ld.get("transferSize"),
                          "textura_bytes": ld.get("textureBytes"), "voxeles": ld.get("voxels"),
                          "dims": "x".join(str(d) for d in ld.get("dims", []))})
     groups: dict[tuple, list[dict]] = {}
     for row in rows:
-        groups.setdefault((*_cond(row), row["tipo"]), []).append(row)
+        groups.setdefault((*_cond(row), row["red"], row["tipo"]), []).append(row)
     table = []
-    for (vol, lod, nav, perfil, tipo), items in sorted(groups.items()):
+    for (vol, lod, nav, perfil, red, tipo), items in sorted(groups.items()):
         # 10 visitas por condicion; la primera se descarta como calentamiento.
         kept = [i for i in items if i["visita"] != min(x["visita"] for x in items)] or items
         values = [i["total_ms"] for i in kept]
         med, q1, q3 = median_iqr(values)
         lo, hi = bootstrap_ci_median(values)
-        limit = LOAD_LIMIT_MS.get(lod)
+        # El criterio de aceptacion (<= 10 s preview / 30 s full) es en frio y red local.
+        limit = LOAD_LIMIT_MS.get(lod) if red == "local" else None
         table.append({
-            "volumen": vol, "lod": lod, "navegador": nav, "perfil": perfil, "tipo": tipo,
+            "volumen": vol, "lod": lod, "navegador": nav, "perfil": perfil, "red": red,
+            "tipo": tipo,
             "n": len(values), "mediana_ms": round(med, 1), "ric_q1_ms": round(q1, 1),
             "ric_q3_ms": round(q3, 1), "ic95_inf_ms": round(lo, 1), "ic95_sup_ms": round(hi, 1),
             "mb_transferidos": round((kept[0]["transfer_size"] or kept[0]["bytes"] or 0) / 1e6, 2),
@@ -295,7 +299,7 @@ def main(argv: list[str] | None = None) -> None:
               f"  mediana {t['fps_mediana']:7.1f} FPS  p1 {t['fps_p1']:6.1f}  "
               f"cambio {t['cambio_pct_vs_C0']}%  SSIM min {t['ssim_min']}")
     for t in tables["tabla_carga"]:
-        print(f"carga {t['volumen']:>16} {t['lod']:>8} {t['tipo']:>9}: mediana {t['mediana_ms']} ms "
+        print(f"carga {t['volumen']:>16} {t['lod']:>8} {t['red']:>7} {t['tipo']:>9}: mediana {t['mediana_ms']} ms "
               f"(n={t['n']}) cumple={t['cumple']}")
     for h in tables["hipotesis"]:
         print(f"{h['criterio']}: {h['volumen']} -> {h['valor']} cumple={h['cumple']}")

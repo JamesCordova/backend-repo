@@ -27,6 +27,7 @@ axial-ssim = "axial_tools.ssim:main"
 axial-stats = "axial_tools.stats:main"
 axial-datasets = "axial_tools.datasets:main"
 axial-upload = "axial_tools.upload:main"
+axial-validate = "axial_tools.validate:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

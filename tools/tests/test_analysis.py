@@ -158,3 +158,18 @@ def test_full_analysis(results):
     # preview A: C4 = 40*2 = 80 FPS cumple; full B: 20*2 = 40 FPS cumple; SSIM alto
     assert hyp[-1]["criterio"].startswith("HIPOTESIS") and hyp[-1]["cumple"] is True
     assert len(_read(out / "ssim_por_vista.csv")) == 8
+
+
+def test_carga_con_red_limitada_se_agrupa_aparte_y_sin_criterio(results):
+    folder = results / "msedge__A" / "torso__preview"
+    for v in range(3):
+        _write(folder / f"load_fast4g__v{v:02d}.json", {
+            "schema": "axial-bench/1", "mode": "load", "meta": _meta(),
+            "loads": [{"cold": True, "totalMs": 20000 + v, "marks": {}, "bytes": 1, "transferSize": 1,
+                       "textureBytes": 1, "voxels": 1, "dims": [1, 1, 1]}],
+            "runner": _runner("torso", "preview", "load", visit=v, network="fast4g")})
+    tables = stats.analyze(results)
+    by_net = {(t["red"], t["tipo"]): t for t in tables["tabla_carga"] if t["lod"] == "preview"}
+    assert by_net[("fast4g", "frio")]["n"] == 2
+    assert by_net[("fast4g", "frio")]["cumple"] is None  # 20 s no se juzga: es red limitada
+    assert by_net[("local", "frio")]["cumple"] is True

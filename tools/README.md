@@ -10,11 +10,13 @@ agregan dependencias al servicio):
 | `axial_tools.run_bench` | Corre la matriz volumen x LOD x modo x configuracion con Playwright en un navegador real | B.4 |
 | `axial_tools.ssim` | SSIM de cada captura frente a REF | B.5 |
 | `axial_tools.stats` | Tablas 13/14: FPS, carga, SSIM, Friedman + Wilcoxon/Holm, hipotesis | B.5 |
+| `axial_tools.datasets` / `upload` | CT abiertos reales: descarga, conversion, subida al backend | datos |
+| `axial_tools.validate` | CP-R01, CP-R02, CP-R03 (y CP-F01 con datos reales) en un navegador real | Tabla 11 |
 
 ```bash
 cd backend-repo/tools
 uv sync --extra dev
-uv run pytest            # 27 tests: fantasmas, lectores NRRD/PVM/DDS/DICOM, estadistica
+uv run pytest            # 28 tests: fantasmas, lectores NRRD/PVM/DDS/DICOM, estadistica
 uv run ruff check src tests
 ```
 
@@ -98,6 +100,26 @@ vóxeles aleatorios por volumen.
    el mismo `sitk.Resample`. Pancreas-CT (LAI) y la serie coronal de CPTAC se
    ven igual vía backend que leídas de forma independiente.
 
+## 1c. Validacion del renderizado (`axial-validate`, Tabla 11)
+
+```bash
+uv run axial-phantoms --out ../../volume-renderer-ts/public/phantoms --nifti-only
+uv run axial-validate --base-url http://localhost:5173/ --browser msedge \
+    --datasets ../../volume-renderer-ts/public/datasets      # --datasets es opcional
+```
+
+Abre la pagina en `?bench=1&mode=api` (solo expone `window.__axial`) y corre:
+CP-R01 (tamano aparente con camara ortografica, umbral a media altura,
+error <= 2 %), CP-R02 (marcadores guardados en RAS/LPS/sagital: misma imagen
+y posiciones correctas), CP-R03 (`sampleAt` == nibabel en 20 voxeles con
+`scl_slope`/`scl_inter`; FT en sus puntos de control <= 1/255) y, con
+`--datasets`, CP-F01 en cada CT real. Deja `validacion_<navegador>.json`;
+correrlo una vez por navegador (Chrome, Firefox, Edge) da la parte
+automatizable de la compatibilidad de la Tabla 13 (CP-M01..M05 y CP-R04 son
+manuales).
+
+**Verificado** (Edge 158, Intel): 4/4 casos (CP-R01 error maximo 0,65 %).
+
 ## 2. Mediciones (B)
 
 ### Requisitos de la maquina
@@ -132,6 +154,7 @@ vóxeles aleatorios por volumen.
   "fps_reps": 5,
   "load_visits": 10,
   "load_warm": 1,
+  "networks": ["local", "fast4g"],
   "capture_configs": "REF,C0,C1,C2,C3,C4,C3@1,C3@2"
 }
 ```
@@ -155,8 +178,16 @@ uv run axial-stats results/2026-12-01             # -> results/2026-12-01/analis
   `bytes` = tamano del `.nii.gz` recibido (es el cuerpo codificado, porque el
   backend sirve el archivo tal cual). `transferSize` de Resource Timing solo
   es distinto de 0 si el backend envia `Timing-Allow-Origin` (origen cruzado).
+  Los metadatos del estudio (`GET /estudios/{id}`, para saber si es HU) se
+  piden **antes** de la marca `solicitud`.
+- **Red limitada**: `"networks": ["local", "fast4g"]` repite las visitas de
+  carga con el preset *Fast 4G* de Chrome DevTools aplicado por CDP (descarga
+  9 Mbps x 0,9, subida 1,5 Mbps x 0,9, latencia 165 ms; se puede cambiar con
+  `"network_profiles"` en el plan). Solo Chromium/Edge. El criterio de
+  aceptacion (<= 10 s / 30 s) se evalua solo en red local.
 - **FPS**: trayectoria determinista por tiempo (360° en 20 s + acercamiento y
-  alejamiento en 10 s), canvas 1280 x 720 con `pixelRatio` 1, fondo negro,
+  alejamiento en 10 s), **canvas fijo de 1920 x 1080** con `pixelRatio` 1 (no
+  "ventana maximizada": no es comparable entre equipos), fondo negro,
   2 s de calentamiento descartados tras compilar. **Cada fotograma se
   sincroniza con la GPU** (`readPixels` de 1 pixel): sin vsync, el navegador
   encola fotogramas sin esperar a la GPU, el "FPS" pasa a medir solo el envio
