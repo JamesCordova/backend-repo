@@ -137,6 +137,25 @@ manuales).
   como evidencia; el script avisa si ve un renderer por software.
 - Corriente conectada, modo de alto rendimiento, sin otras aplicaciones.
 
+### Medicion oficial (un solo comando)
+
+```bash
+# 1) backend con los estudios: docker compose up -d (en backend-repo) + axial-upload
+# 2) build de produccion apuntando al backend, servido en :5199
+cd ../../volume-renderer-ts && VITE_AXIAL_API_URL=http://localhost:8000 pnpm build \
+    && npx vite preview --port 5199 --strictPort &
+# 3) la medicion (~8-9 h, retomable con solo volver a lanzarla)
+cd ../backend-repo/tools && bash medicion_oficial.sh
+```
+
+`medicion_oficial.sh` corre Chrome A y B con todas las configuraciones (red
+local y Fast 4G) y Edge y Firefox A y B con C0/C4 (comparacion entre
+navegadores), verificando antes de cada bloque que el backend y el frontend
+respondan y que la laptop este enchufada. Para el perfil de Firefox fija la
+preferencia de GPU de Windows de su ejecutable (registro
+`HKCU\Software\Microsoft\DirectX\UserGpuPreferences`) y la borra al terminar.
+Al final corre `axial-stats`.
+
 ### Plan y corrida
 
 ```jsonc
@@ -209,9 +228,16 @@ uv run axial-stats results/2026-12-01             # -> results/2026-12-01/analis
   minimo, y la mediana/RIC/IC 95 % (bootstrap percentil, 10 000 remuestreos,
   semilla fija) de las medianas por repeticion. Cambio % de la mediana frente
   a C0 de la misma condicion.
-- Friedman entre C0..C4 con bloques = (volumen, lod, navegador, perfil,
-  repeticion) -- global y por (lod, perfil); Wilcoxon por pares con Holm
-  (alfa 0,05). Igual entre navegadores (bloques = volumen, lod, perfil,
-  config, repeticion). Con 5 repeticiones el analisis es exploratorio.
-- `hipotesis.csv`: mediana FPS de C4 >= 30 en (preview, perfil A) y (full,
-  perfil B), y SSIM de C4 >= 0,85 en todas las vistas.
+- Friedman entre C0..C4 con **un bloque por condicion experimental**
+  (volumen, lod, navegador, perfil) y valor = mediana de las 5 repeticiones:
+  las repeticiones de una trayectoria determinista no son independientes
+  (usarlas como bloques seria pseudo-replicacion). Global y por perfil;
+  Wilcoxon por pares con Holm (alfa 0,05). Entre navegadores: bloques =
+  (volumen, lod, perfil, config). Cada repeticion es una carga de pagina y el
+  orden de las configuraciones rota entre repeticiones (calentamiento).
+- `hipotesis.csv` (revision del protocolo, ver
+  `intern-talk/revision-protocolo-medicion.md`): decide la mediana de FPS de
+  C4 >= 30 en **full con la GPU integrada (perfil A)**, con C0 en la misma
+  condicion como contraste, y el SSIM de C4 >= 0,85 **en reposo (C4) y
+  durante la interaccion (C4i, Δs 2)** en todas las vistas, calculado en la
+  region del volumen. preview/A y full/B quedan como secundarias.

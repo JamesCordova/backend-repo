@@ -32,11 +32,18 @@ from axial_tools.ssim import summarize as summarize_ssim
 
 ALPHA = 0.05
 MAIN_CONFIGS = ["C0@0.5", "C1@0.5", "C2@0.5", "C3@0.5", "C4@0.5"]
-LOAD_LIMIT_MS = {"preview": 10_000, "full": 30_000}
+# Criterios de carga en frio (red, lod) -> ms. Fast 4G solo para preview: el full por red
+# movil no es el caso de uso (para eso esta el preview); se reporta sin criterio.
+LOAD_LIMIT_MS = {("local", "preview"): 10_000, ("local", "full"): 30_000,
+                 ("fast4g", "preview"): 10_000}
 FPS_THRESHOLD = 30.0
 SSIM_THRESHOLD = 0.85
-# Condiciones de la hipotesis (Tabla 13): preview con perfil A, full con perfil B.
-HYPOTHESIS_CONDITIONS = [("preview", "A"), ("full", "B")]
+# Condicion de la hipotesis (revision del protocolo, 2026-11-28): full en la GPU integrada
+# (perfil A), donde C0 no alcanza los 30 FPS y la aceleracion es la que decide. Las
+# condiciones originales (preview/A y full/B) se reportan como secundarias.
+HYPOTHESIS_CONDITION = ("full", "A")
+SECONDARY_CONDITIONS = [("preview", "A"), ("full", "B")]
+SSIM_HYPOTHESIS_CONFIGS = {"C4@0.5": "en reposo", "C4i@2": "durante la interaccion"}
 
 
 # --- estadisticos basicos ----------------------------------------------------------------------
@@ -139,7 +146,9 @@ def fps_tables(results: list[BenchResult], ssim_summary: list[dict]) -> tuple[li
         for run in r.data["runs"]:
             s = frame_stats(run["frameMs"])
             vsync = bool(run.get("summary", {}).get("possiblyVsyncCapped", False))
-            reps.append({**key, "config": tag, "rep": run["rep"], **_round(s), "vsync_sospechoso": vsync})
+            # Con repeticiones intercaladas cada archivo es una repeticion (runner.rep).
+            rep = r.runner.get("rep", run["rep"])
+            reps.append({**key, "config": tag, "rep": rep, **_round(s), "vsync_sospechoso": vsync})
             g["frames"].extend(run["frameMs"])
             g["rep_medians"].append(s["fps_mediana"])
             g["vsync"] |= vsync
@@ -192,7 +201,7 @@ def load_table(results: list[BenchResult]) -> tuple[list[dict], list[dict]]:
         med, q1, q3 = median_iqr(values)
         lo, hi = bootstrap_ci_median(values)
         # El criterio de aceptacion (<= 10 s preview / 30 s full) es en frio y red local.
-        limit = LOAD_LIMIT_MS.get(lod) if red == "local" else None
+        limit = LOAD_LIMIT_MS.get((red, lod))
         table.append({
             "volumen": vol, "lod": lod, "navegador": nav, "perfil": perfil, "red": red,
             "tipo": tipo,
@@ -207,8 +216,19 @@ def load_table(results: list[BenchResult]) -> tuple[list[dict], list[dict]]:
     return rows, table
 
 
+def _median_by(rows: list[dict], key, treatment: str) -> dict[tuple, dict[str, float]]:
+    """Un valor por bloque y tratamiento: la mediana de las repeticiones. Las repeticiones
+    de una trayectoria determinista no son muestras independientes: usarlas como bloques
+    (pseudo-replicacion) inflaria la significancia."""
+    values: dict[tuple, dict[str, list[float]]] = {}
+    for r in rows:
+        values.setdefault(key(r), {}).setdefault(r[treatment], []).append(r["fps_mediana"])
+    return {b: {t: float(np.median(v)) for t, v in ts.items()} for b, ts in values.items()}
+
+
 def inferential(reps: list[dict]) -> tuple[list[dict], list[dict]]:
-    """Friedman + Wilcoxon/Holm entre configuraciones y entre navegadores."""
+    """Friedman + Wilcoxon/Holm entre configuraciones y entre navegadores. Bloque =
+    condicion experimental (volumen x lod x navegador x perfil), no la repeticion."""
     friedman_rows, wilcoxon_rows = [], []
 
     def run(name: str, blocks: dict, treatments: list[str]) -> None:
@@ -217,27 +237,19 @@ def inferential(reps: list[dict]) -> tuple[list[dict], list[dict]]:
         for w in wilcoxon_pairs(blocks, treatments):
             wilcoxon_rows.append({"comparacion": name, "friedman_significativo": f["significativo"], **w})
 
-    # Configuraciones: bloque = (volumen, lod, navegador, perfil, repeticion)
     def config_blocks(rows):
-        blocks: dict[tuple, dict] = {}
-        for r in rows:
-            if r["config"] in MAIN_CONFIGS:
-                blocks.setdefault((*_cond(r), r["rep"]), {})[r["config"]] = r["fps_mediana"]
-        return blocks
+        return _median_by([r for r in rows if r["config"] in MAIN_CONFIGS], _cond, "config")
 
     run("configuraciones (todas las condiciones)", config_blocks(reps), MAIN_CONFIGS)
-    strata = sorted({(r["lod"], r["perfil"]) for r in reps})
-    for lod, perfil in strata:
-        subset = [r for r in reps if r["lod"] == lod and r["perfil"] == perfil]
-        run(f"configuraciones ({lod}, perfil {perfil})", config_blocks(subset), MAIN_CONFIGS)
+    for perfil in sorted({r["perfil"] for r in reps}):
+        subset = [r for r in reps if r["perfil"] == perfil]
+        run(f"configuraciones (perfil {perfil})", config_blocks(subset), MAIN_CONFIGS)
 
-    # Navegadores: bloque = (volumen, lod, perfil, config, repeticion)
+    # Navegadores: bloque = (volumen, lod, perfil, config)
     browsers = sorted({r["navegador"] for r in reps})
     if len(browsers) >= 2:
-        blocks: dict[tuple, dict] = {}
-        for r in reps:
-            blocks.setdefault((r["volumen"], r["lod"], r["perfil"], r["config"], r["rep"]), {})[
-                r["navegador"]] = r["fps_mediana"]
+        blocks = _median_by(reps, lambda r: (r["volumen"], r["lod"], r["perfil"], r["config"]),
+                            "navegador")
         if len(browsers) >= 3:
             run("navegadores", blocks, browsers)
         else:
@@ -247,21 +259,43 @@ def inferential(reps: list[dict]) -> tuple[list[dict], list[dict]]:
 
 
 def hypothesis(fps_table: list[dict], ssim_summary: list[dict]) -> list[dict]:
+    """Criterios de la hipotesis (revision del protocolo 2026-11-28): FPS de C4 en full con la
+    GPU integrada, con C0 en la misma condicion como contraste (debe NO alcanzar el umbral
+    para que la aceleracion sea la que decide), y SSIM de C4 en reposo Y durante la
+    interaccion. Las filas "secundario"/"contraste" se informan pero no deciden."""
     rows = []
-    for lod, perfil in HYPOTHESIS_CONDITIONS:
+    lod, perfil = HYPOTHESIS_CONDITION
+    for t in fps_table:
+        if t["lod"] != lod or t["perfil"] != perfil:
+            continue
+        if t["config"] == "C4@0.5":
+            rows.append({"criterio": f"mediana FPS C4 >= {FPS_THRESHOLD:g} ({lod}, perfil {perfil})",
+                         "volumen": t["volumen"], "navegador": t["navegador"],
+                         "valor": t["fps_mediana"], "cumple": t["fps_mediana"] >= FPS_THRESHOLD,
+                         "decide": True})
+        elif t["config"] == "C0@0.5":
+            rows.append({"criterio": f"contraste: mediana FPS C0 (sin aceleracion) ({lod}, perfil {perfil})",
+                         "volumen": t["volumen"], "navegador": t["navegador"],
+                         "valor": t["fps_mediana"], "cumple": t["fps_mediana"] < FPS_THRESHOLD,
+                         "decide": False})
+    for lod2, perfil2 in SECONDARY_CONDITIONS:
         for t in fps_table:
-            if t["config"] == "C4@0.5" and t["lod"] == lod and t["perfil"] == perfil:
-                rows.append({"criterio": f"mediana FPS C4 >= {FPS_THRESHOLD:g} ({lod}, perfil {perfil})",
+            if t["config"] == "C4@0.5" and t["lod"] == lod2 and t["perfil"] == perfil2:
+                rows.append({"criterio": f"secundario: mediana FPS C4 >= {FPS_THRESHOLD:g} ({lod2}, perfil {perfil2})",
                              "volumen": t["volumen"], "navegador": t["navegador"],
-                             "valor": t["fps_mediana"], "cumple": t["fps_mediana"] >= FPS_THRESHOLD})
+                             "valor": t["fps_mediana"], "cumple": t["fps_mediana"] >= FPS_THRESHOLD,
+                             "decide": False})
     for s in ssim_summary:
-        if s["config"] == "C4@0.5":
-            rows.append({"criterio": f"SSIM C4 >= {SSIM_THRESHOLD} en todas las vistas",
+        if s["config"] in SSIM_HYPOTHESIS_CONFIGS:
+            rows.append({"criterio": f"SSIM C4 {SSIM_HYPOTHESIS_CONFIGS[s['config']]} >= {SSIM_THRESHOLD} "
+                                     f"en todas las vistas ({s['lod']}, perfil {s['perfil']})",
                          "volumen": s["volumen"], "navegador": s["navegador"],
-                         "valor": s["ssim_min"], "cumple": s["ssim_min"] >= SSIM_THRESHOLD})
-    if rows:
-        rows.append({"criterio": "HIPOTESIS (todos los criterios)", "volumen": "*", "navegador": "*",
-                     "valor": None, "cumple": all(r["cumple"] for r in rows)})
+                         "valor": s["ssim_min"], "cumple": s["ssim_min"] >= SSIM_THRESHOLD,
+                         "decide": True})
+    deciding = [r for r in rows if r["decide"]]
+    if deciding:
+        rows.append({"criterio": "HIPOTESIS (criterios que deciden)", "volumen": "*", "navegador": "*",
+                     "valor": None, "cumple": all(r["cumple"] for r in deciding), "decide": True})
     return rows
 
 

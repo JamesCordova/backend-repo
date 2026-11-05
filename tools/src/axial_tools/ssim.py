@@ -2,7 +2,10 @@
 
 Decision fija para toda la tesis: SSIM sobre RGB (promedio de los 3 canales), ventana
 uniforme de 7x7 (valores por defecto de scikit-image), data_range = 255, imagenes PNG de
-1024x1024 capturadas en reposo con la misma vista, FT, contraste y recorte.
+1024x1024 con la misma vista, FT, contraste y recorte. El SSIM principal se calcula sobre la
+REGION DEL VOLUMEN (caja que encierra los pixeles distintos del fondo en cualquiera de las
+dos imagenes): el fondo negro identico en ambas inflaria el indice. Tambien se reporta el
+de imagen completa. "C4i" es la captura durante la interaccion (Δs 2).
 
 Uso:
     uv run axial-ssim results/2026-12-01 --out results/2026-12-01/analisis
@@ -33,6 +36,19 @@ def ssim_rgb(reference: np.ndarray, image: np.ndarray) -> float:
     return float(structural_similarity(reference, image, channel_axis=2, data_range=255))
 
 
+def ssim_region(reference: np.ndarray, image: np.ndarray, background: int = 0) -> float:
+    """SSIM en la caja que encierra el volumen (pixeles != fondo en cualquiera de las dos)."""
+    mask = (reference.max(axis=2) != background) | (image.max(axis=2) != background)
+    if not mask.any():
+        return ssim_rgb(reference, image)
+    ys, xs = np.nonzero(mask)
+    y0, y1 = ys.min(), ys.max() + 1
+    x0, x1 = xs.min(), xs.max() + 1
+    if min(y1 - y0, x1 - x0) < 7:  # ventana minima de SSIM
+        return ssim_rgb(reference, image)
+    return ssim_rgb(reference[y0:y1, x0:x1], image[y0:y1, x0:x1])
+
+
 def ssim_rows(root: Path) -> list[dict]:
     rows: list[dict] = []
     for result in load_results(root):
@@ -50,8 +66,10 @@ def ssim_rows(root: Path) -> list[dict]:
             for tag, path in sorted(shots.items()):
                 if tag == REF_TAG:
                     continue
+                image = load_rgb(path)
                 rows.append({**result.key(), "vista": view, "config": tag,
-                             "ssim": round(ssim_rgb(ref, load_rgb(path)), 6)})
+                             "ssim": round(ssim_region(ref, image), 6),
+                             "ssim_imagen_completa": round(ssim_rgb(ref, image), 6)})
     return rows
 
 

@@ -76,9 +76,15 @@ def test_ssim_identical_and_noisy():
 
 
 # --- analisis completo ---------------------------------------------------------------------------
+# Disenio de la revision del protocolo: ambos perfiles en ambos niveles, una repeticion por
+# archivo (repeticiones intercaladas) y captura de C4 durante la interaccion ("C4i").
 
-def _runner(volume, lod, mode, **extra):
-    return {"browser": "msedge", "browserVersion": "1", "profile": "A" if lod == "preview" else "B",
+BASE_FPS = {("preview", "A"): 40.0, ("full", "A"): 20.0, ("preview", "B"): 80.0, ("full", "B"): 40.0}
+CONFIGS = ["C0", "C1", "C2", "C3", "C4"]
+
+
+def _runner(volume, lod, mode, profile="A", **extra):
+    return {"browser": "msedge", "browserVersion": "1", "profile": profile,
             "volume": volume, "lod": lod, "mode": mode, **extra}
 
 
@@ -95,16 +101,17 @@ def _write(path: Path, data: dict):
 def results(tmp_path) -> Path:
     root = tmp_path / "res"
     rng = np.random.default_rng(2)
-    for lod, base_fps in (("preview", 40.0), ("full", 20.0)):
-        folder = root / f"msedge__{'A' if lod == 'preview' else 'B'}" / f"torso__{lod}"
-        for i, cfg in enumerate(["C0", "C1", "C2", "C3", "C4"]):
-            fps = base_fps * (1 + 0.25 * i)
-            runs = [{"rep": r, "frameMs": list(1000 / (fps + rng.normal(0, 0.5, 300))), "t": [],
-                     "summary": {}} for r in range(5)]
-            _write(folder / f"fps__{cfg}@0.5.json", {
-                "schema": "axial-bench/1", "mode": "fps", "meta": _meta(),
-                "config": {"id": cfg, "stepVoxels": 0.5}, "runs": runs,
-                "runner": _runner("torso", lod, "fps")})
+    for (lod, profile), base_fps in BASE_FPS.items():
+        folder = root / f"msedge__{profile}" / f"torso__{lod}"
+        for rep in range(5):
+            for i, cfg in enumerate(CONFIGS):
+                fps = base_fps * (1 + 0.25 * i)  # C4 = 2 x C0
+                run = {"rep": 0, "frameMs": list(1000 / (fps + rng.normal(0, 0.5, 300))), "t": [],
+                       "summary": {}}
+                _write(folder / f"fps__{cfg}@0.5__r{rep}.json", {
+                    "schema": "axial-bench/1", "mode": "fps", "meta": _meta(),
+                    "config": {"id": cfg, "stepVoxels": 0.5}, "runs": [run],
+                    "runner": _runner("torso", lod, "fps", profile, rep=rep)})
         for v in range(10):
             _write(folder / f"load__v{v:02d}.json", {
                 "schema": "axial-bench/1", "mode": "load", "meta": _meta(),
@@ -113,19 +120,24 @@ def results(tmp_path) -> Path:
                            "voxels": 1_000_000, "dims": [100, 100, 100]},
                           {"cold": False, "totalMs": 900, "marks": {}, "bytes": 1, "transferSize": 0,
                            "textureBytes": 2_000_000, "voxels": 1_000_000, "dims": [100, 100, 100]}],
-                "runner": _runner("torso", lod, "load", visit=v)})
-        img = (rng.random((32, 32, 3)) * 255).astype(np.uint8)
+                "runner": _runner("torso", lod, "load", profile, visit=v)})
+        # imagen suave sobre fondo negro (el SSIM principal es en la region del volumen)
+        img = np.zeros((48, 48, 3), np.uint8)
+        ramp = np.linspace(40, 220, 24)
+        img[12:36, 12:36] = np.stack([np.add.outer(ramp, ramp) / 2] * 3, axis=2).astype(np.uint8)
         caps = []
         (folder / "capture").mkdir(parents=True, exist_ok=True)
         for view in ("anterior", "lateral"):
-            for cfg, step, noise in (("REF", 0.25, 0), ("C0", 0.5, 2), ("C4", 0.5, 4)):
+            for cfg, step, noise in (("REF", 0.25, 0), ("C0", 0.5, 2), ("C4", 0.5, 4), ("C4i", 2, 8)):
                 name = f"{view}__{cfg}@{step}.png"
-                shot = np.clip(img.astype(int) + rng.integers(-noise, noise + 1, img.shape), 0, 255)
-                Image.fromarray(shot.astype(np.uint8)).save(folder / "capture" / name)
+                shot = img.astype(int)
+                shot[12:36, 12:36] += rng.integers(-noise, noise + 1, (24, 24, 3))
+                Image.fromarray(np.clip(shot, 0, 255).astype(np.uint8)).save(folder / "capture" / name)
                 caps.append({"view": view, "config": cfg, "stepVoxels": step, "file": name})
         _write(folder / "capture.json", {"schema": "axial-bench/1", "mode": "capture", "meta": _meta(),
                                          "captures": caps,
-                                         "runner": _runner("torso", lod, "capture", images_dir="capture")})
+                                         "runner": _runner("torso", lod, "capture", profile,
+                                                           images_dir="capture")})
     return root
 
 
@@ -140,36 +152,67 @@ def test_full_analysis(results):
     for name in ("tabla_fps", "tabla_carga", "tabla_ssim", "pruebas_friedman", "hipotesis"):
         assert (out / f"{name}.csv").exists()
 
-    fps = {(t["lod"], t["config"]): t for t in tables["tabla_fps"]}
-    assert fps[("preview", "C0@0.5")]["fps_mediana"] == pytest.approx(40, rel=0.02)
-    assert fps[("preview", "C4@0.5")]["cambio_pct_vs_C0"] == pytest.approx(100, abs=3)
-    assert fps[("preview", "C4@0.5")]["repeticiones"] == 5
-    assert fps[("preview", "C4@0.5")]["ssim_min"] is not None
+    fps = {(t["lod"], t["perfil"], t["config"]): t for t in tables["tabla_fps"]}
+    assert fps[("preview", "A", "C0@0.5")]["fps_mediana"] == pytest.approx(40, rel=0.02)
+    assert fps[("preview", "A", "C4@0.5")]["cambio_pct_vs_C0"] == pytest.approx(100, abs=3)
+    # una repeticion por archivo: el analisis las junta por la repeticion del runner
+    assert fps[("preview", "A", "C4@0.5")]["repeticiones"] == 5
+    assert fps[("preview", "A", "C4@0.5")]["ssim_min"] is not None
 
-    cold = next(t for t in tables["tabla_carga"] if t["tipo"] == "frio" and t["lod"] == "preview")
+    cold = next(t for t in tables["tabla_carga"]
+                if t["tipo"] == "frio" and t["lod"] == "preview" and t["perfil"] == "A")
     assert cold["n"] == 9  # se descarta la primera visita
     assert cold["mediana_ms"] == pytest.approx(5500)
     assert cold["cumple"] is True
 
+
+def test_friedman_usa_un_bloque_por_condicion_no_por_repeticion(results):
+    tables = stats.analyze(results)
     friedman = {r["comparacion"]: r for r in tables["pruebas_friedman"]}
-    assert friedman["configuraciones (todas las condiciones)"]["significativo"]
+    total = friedman["configuraciones (todas las condiciones)"]
+    # 2 niveles x 2 perfiles = 4 bloques (no 4 x 5 repeticiones = 20)
+    assert total["bloques"] == 4
+    assert total["significativo"]  # orden perfecto C0 < ... < C4 en los 4 bloques
+    assert friedman["configuraciones (perfil A)"]["bloques"] == 2
 
-    hyp = tables["hipotesis"]
-    # preview A: C4 = 40*2 = 80 FPS cumple; full B: 20*2 = 40 FPS cumple; SSIM alto
+
+def test_hipotesis_decide_con_full_en_la_gpu_integrada(results):
+    hyp = stats.analyze(results)["hipotesis"]
+    by = {r["criterio"]: r for r in hyp}
+    main = by["mediana FPS C4 >= 30 (full, perfil A)"]
+    assert main["valor"] == pytest.approx(40, rel=0.02) and main["cumple"] and main["decide"]
+    contrast = by["contraste: mediana FPS C0 (sin aceleracion) (full, perfil A)"]
+    assert contrast["valor"] == pytest.approx(20, rel=0.02) and contrast["cumple"]  # C0 < 30
+    assert not contrast["decide"]
+    # SSIM en reposo y durante la interaccion, ambos deciden
+    ssim_rows = [r for r in hyp if r["criterio"].startswith("SSIM C4")]
+    assert {"en reposo", "durante la interaccion"} <= {
+        "en reposo" if "reposo" in r["criterio"] else "durante la interaccion" for r in ssim_rows}
+    assert all(r["decide"] for r in ssim_rows)
     assert hyp[-1]["criterio"].startswith("HIPOTESIS") and hyp[-1]["cumple"] is True
-    assert len(_read(out / "ssim_por_vista.csv")) == 8
 
 
-def test_carga_con_red_limitada_se_agrupa_aparte_y_sin_criterio(results):
+def test_ssim_principal_es_en_la_region_del_volumen(results):
+    stats.analyze(results)
+    rows = _read(results / "analisis" / "ssim_por_vista.csv")
+    noisy = [r for r in rows if r["config"] == "C4i@2"]
+    assert noisy
+    # el fondo negro identico infla el SSIM de imagen completa
+    assert all(float(r["ssim"]) < float(r["ssim_imagen_completa"]) for r in noisy)
+
+
+def test_carga_con_red_limitada_se_agrupa_aparte(results):
     folder = results / "msedge__A" / "torso__preview"
     for v in range(3):
         _write(folder / f"load_fast4g__v{v:02d}.json", {
             "schema": "axial-bench/1", "mode": "load", "meta": _meta(),
             "loads": [{"cold": True, "totalMs": 20000 + v, "marks": {}, "bytes": 1, "transferSize": 1,
                        "textureBytes": 1, "voxels": 1, "dims": [1, 1, 1]}],
-            "runner": _runner("torso", "preview", "load", visit=v, network="fast4g")})
+            "runner": _runner("torso", "preview", "load", "A", visit=v, network="fast4g")})
     tables = stats.analyze(results)
-    by_net = {(t["red"], t["tipo"]): t for t in tables["tabla_carga"] if t["lod"] == "preview"}
+    by_net = {(t["red"], t["tipo"]): t for t in tables["tabla_carga"]
+              if t["lod"] == "preview" and t["perfil"] == "A"}
     assert by_net[("fast4g", "frio")]["n"] == 2
-    assert by_net[("fast4g", "frio")]["cumple"] is None  # 20 s no se juzga: es red limitada
+    # preview por Fast 4G tiene criterio (<= 10 s): 20 s no cumple
+    assert by_net[("fast4g", "frio")]["cumple"] is False
     assert by_net[("local", "frio")]["cumple"] is True

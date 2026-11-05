@@ -24,7 +24,7 @@ Formato del plan (JSON):
   ],
   "modes": ["load", "fps", "capture"],
   "fps_configs": ["C0", "C1", "C2", "C3", "C4", "C3@1", "C3@2"],
-  "fps_reps": 5,
+  "fps_reps": 5,            (cada repeticion = una pagina; orden de configs rotado)
   "load_visits": 10,
   "load_warm": 1,
   "networks": ["local", "fast4g"],
@@ -149,10 +149,17 @@ def jobs(plan: dict):
                                 **source, "warm": plan.get("load_warm", 1)}, {
                                 "visit": visit, "network": network}
                 elif mode == "fps":
-                    for cfg in plan.get("fps_configs", ["C0", "C1", "C2", "C3", "C4"]):
-                        tag = cfg if "@" in cfg else f"{cfg}@0.5"
-                        yield vol["key"], lod, mode, f"fps__{tag}", {
-                            **source, "config": cfg, "reps": plan.get("fps_reps", 5)}, {"config": tag}
+                    # Cada repeticion en su propia carga de pagina y con las configuraciones
+                    # intercaladas (el orden rota en cada repeticion): las repeticiones dejan
+                    # de ser copias de una misma sesion y el calentamiento de la laptop no
+                    # favorece a las configuraciones que se midieron primero.
+                    configs = plan.get("fps_configs", ["C0", "C1", "C2", "C3", "C4"])
+                    for rep in range(plan.get("fps_reps", 5)):
+                        shift = rep % len(configs)
+                        for cfg in configs[shift:] + configs[:shift]:
+                            tag = cfg if "@" in cfg else f"{cfg}@0.5"
+                            yield vol["key"], lod, mode, f"fps__{tag}__r{rep}", {
+                                **source, "config": cfg, "reps": 1}, {"config": tag, "rep": rep}
                 elif mode == "capture":
                     yield vol["key"], lod, mode, "capture", {
                         **source, "configs": plan.get("capture_configs", "REF,C0,C1,C2,C3,C4")}, {}
