@@ -43,7 +43,13 @@ SSIM_THRESHOLD = 0.85
 # condiciones originales (preview/A y full/B) se reportan como secundarias.
 HYPOTHESIS_CONDITION = ("full", "A")
 SECONDARY_CONDITIONS = [("preview", "A"), ("full", "B")]
-SSIM_HYPOTHESIS_CONFIGS = {"C4@0.5": "en reposo", "C4i@2": "durante la interaccion"}
+def ssim_hypothesis_label(config: str) -> str | None:
+    """C4 en reposo (C4@0.5) y C4 durante la interaccion (C4i@<Δs realmente usado>)."""
+    if config == "C4@0.5":
+        return "en reposo"
+    if config.startswith("C4i@"):
+        return "durante la interaccion"
+    return None
 
 
 # --- estadisticos basicos ----------------------------------------------------------------------
@@ -286,8 +292,9 @@ def hypothesis(fps_table: list[dict], ssim_summary: list[dict]) -> list[dict]:
                              "valor": t["fps_mediana"], "cumple": t["fps_mediana"] >= FPS_THRESHOLD,
                              "decide": False})
     for s in ssim_summary:
-        if s["config"] in SSIM_HYPOTHESIS_CONFIGS:
-            rows.append({"criterio": f"SSIM C4 {SSIM_HYPOTHESIS_CONFIGS[s['config']]} >= {SSIM_THRESHOLD} "
+        label = ssim_hypothesis_label(s["config"])
+        if label:
+            rows.append({"criterio": f"SSIM C4 {label} >= {SSIM_THRESHOLD} "
                                      f"en todas las vistas ({s['lod']}, perfil {s['perfil']})",
                          "volumen": s["volumen"], "navegador": s["navegador"],
                          "valor": s["ssim_min"], "cumple": s["ssim_min"] >= SSIM_THRESHOLD,
