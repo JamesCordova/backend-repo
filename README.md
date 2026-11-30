@@ -265,7 +265,7 @@ subir y un `POST` para confirmar:
 | Entrada | Confirmación | Validación |
 | --- | --- | --- |
 | Serie DICOM | `confirmar-subida` | una sola serie (`SeriesInstanceUID`, si no: rechazo listando las series), `Modality == CT`, cortes ordenados por `ImagePositionPatient` proyectada sobre la normal (no por nombre de archivo), cortes duplicados → rechazo, **corte faltante o separación no uniforme → se remuestrea a separación uniforme y queda una advertencia** |
-| RAW | `confirmar-subida-raw` | tamaño en **bytes** antes de leer, NaN/inf → rechazo; opcionales: `value_kind: "hu"` + `rescale: [pendiente, intercepto]` (HU = valor·pendiente + intercepto), `byte_order: "little" \| "big"`; si se declara HU y > 5 % de los vóxeles cae fuera de [−2000, 5000] HU → advertencia de rango sospechoso (orden de bytes o tipo mal declarado) |
+| RAW | `confirmar-subida-raw` | tamaño en **bytes** antes de leer, NaN/inf → rechazo; opcionales: `value_kind: "hu"` + `rescale: [pendiente, intercepto]` (HU = valor·pendiente + intercepto), `byte_order: "little" \| "big"`; si se declara HU y > 5 % de los vóxeles cae fuera de [−2000, 5000] HU → advertencia de rango sospechoso (orden de bytes o tipo mal declarado). Sin orientación en el archivo: se interpreta en **LPS** (x → izquierda del paciente, y → posterior, z → superior) |
 | NIfTI (`.nii`, `.nii.gz`) | `confirmar-subida-nifti` `{filename, value_kind: "auto" \| "hu" \| "normalized"}` | leído con **nibabel** (firma, tamaño contra la cabecera, `scl_slope`/`scl_inter`, unidades); **4D → se procesa el primer volumen con advertencia**; SimpleITK no se usa para leer NIfTI porque aceptaba en silencio archivos dañados/truncados y se colgaba con un 4D real |
 
 **Salida** (`results/{id}/{preview,full}.nii.gz`): siempre en la **grilla
