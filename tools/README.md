@@ -118,7 +118,8 @@ correrlo una vez por navegador (Chrome, Firefox, Edge) da la parte
 automatizable de la compatibilidad de la Tabla 13 (CP-M01..M05 y CP-R04 son
 manuales).
 
-**Verificado** (Edge 158, Intel): 4/4 casos (CP-R01 error maximo 0,65 %).
+**Verificado** (2026-11-28, Intel): 4/4 casos en Chrome 158, Edge 158 y Firefox 159
+(build de Playwright); CP-R01 error maximo 0,65 %. JSON en `out/validacion/`.
 
 ## 2. Mediciones (B)
 

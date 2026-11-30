@@ -219,29 +219,23 @@ def test_cp_f07_raw_correcto_igual_a_la_referencia(tmp_path, manifest):
     assert n >= 100 and max_diff <= 0.5, f"dif. max {max_diff} HU en {n} puntos"
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Hallazgo 2026-12-05: el RAW sin cabecera recibe direccion identidad LPS (x -> izquierda "
-    "del paciente); el fantasma se genero con x -> derecha (RAS). Queda espejado en x respecto "
-    "del NIfTI equivalente. Convencion pendiente de decidir (no se cambio el backend)."))
-def test_cp_f07_raw_mismo_mundo_que_el_nifti_equivalente(tmp_path, manifest):
-    """Manifiesto: el RAW es 'identico a geometrico_aniso.nii.gz' (mismo arreglo). Sin
-    cabecera, el backend le asigna direccion identidad LPS (x -> izquierda del paciente)."""
+def test_cp_f07_raw_sin_cabecera_se_interpreta_en_lps(tmp_path, manifest):
+    """Convencion (2026-12-06): un RAW no trae orientacion y se interpreta en LPS (x -> izquierda
+    del paciente, y -> posterior, z -> superior). El fantasma comparte arreglo con
+    geometrico_aniso.nii.gz, que esta en RAS: por eso la esfera, a la derecha en el NIfTI, queda
+    a la izquierda en el RAW, y el cubo al reves."""
     name = "raw_geometrico_int16_le.raw"
     dims, dtype, spacing = raw_params(manifest, name)
     run = run_raw(tmp_path, require(PHANTOMS / name), dims, dtype, spacing,
                   value_kind="hu", rescale=(1.0, 0.0))
     full = run.level("full")
+    assert_canonical(full, 1.0)
     data = np.asarray(full.dataobj, dtype=float)
-    # La esfera (1000 HU) esta en +x RAS (derecha) en el NIfTI. Se mide de que lado queda
-    # en la salida del RAW respecto del centro de la caja.
     lo, hi = physical_box(full.affine, full.shape)
     center = (lo + hi) / 2
-    right = value_at(data, full.affine, center + [50.0, 0.0, 0.0])
-    left = value_at(data, full.affine, center + [-50.0, 0.0, 0.0])
-    assert right == pytest.approx(1000, abs=0.5), (
-        f"esfera del RAW del lado opuesto al NIfTI (der={right}, izq={left}): el RAW sin "
-        "orientacion se interpreta con x -> izquierda (LPS) y el fantasma con x -> derecha (RAS)"
-    )
+    # coordenadas de mundo de nibabel (RAS+): +x = derecha del paciente
+    assert value_at(data, full.affine, center + [-50.0, 0.0, 0.0]) == pytest.approx(1000, abs=0.5)
+    assert value_at(data, full.affine, center + [50.0, 0.0, 0.0]) == pytest.approx(400, abs=0.5)
 
 
 def test_cp_f08_raw_con_tamano_que_no_cuadra_se_rechaza(tmp_path, manifest):

@@ -428,7 +428,7 @@ def _generate_raw(out: Path, geo: np.ndarray, grid: Grid) -> list[Entry]:
 
     (out / "raw_geometrico_int16_le.raw").write_bytes(zyx.tobytes())
     entries.append(Entry("raw_geometrico_int16_le.raw", "raw", "CP-F07",
-                         params | {"byte_order": "little", "esperado": "identico a geometrico_aniso.nii.gz"}))
+                         params | {"byte_order": "little", "esperado": "mismo arreglo que geometrico_aniso.nii.gz, interpretado en LPS"}))
 
     (out / "raw_tamano_incorrecto.raw").write_bytes(zyx.tobytes()[: -(nx * ny * 2) + 3])
     entries.append(Entry("raw_tamano_incorrecto.raw", "raw", "CP-F08",
