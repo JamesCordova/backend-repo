@@ -22,10 +22,12 @@ from playwright.sync_api import sync_playwright
 from axial_tools.run_bench import launch, login, run_page, save
 
 TORAX = "01a222a6-ee6a-709a-9b4b-2cf30b93b741"
-# setClipPlane([profundidad, azimut, elevacion]) de NiiVue. Con 0,0,0 se quita la mitad
-# anterior (verificado 2026-12-05 con 0/90/180/270 en out/cp_manual/cp_r04_exploracion):
-# mismo corte que max z = 0,5 en el visor.
-NIIVUE_CLIP = "0,0,0"
+# NiiVue con azimut 0 mira al paciente desde atras; la vista anterior es azimut 180.
+# setClipPlane([profundidad, azimut, elevacion]): 0,180,0 quita la mitad anterior, el mismo
+# corte que max z = 0,5 en el visor (0,0,0 quita la posterior). Verificado el 2026-12-06 en
+# out/cp_manual/cp_r04_az180_2026-12-06; las capturas del 2026-12-05 usaban 0 y 0,0,0 y no valen.
+NIIVUE_AZIMUTH = 180
+NIIVUE_CLIP = "0,180,0"
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -58,10 +60,10 @@ def main(argv: list[str] | None = None) -> None:
         for clip in args.niivue_clip or [NIIVUE_CLIP]:
             tag = "niivue_clip_" + clip.replace(",", "_").replace("-", "m")
             q = {"lib": "niivue", "study": args.study, "lod": args.lod, "token": token, "probe": 1,
-                 "shot": 1, "clip": clip, "label": tag}
+                 "shot": 1, "az": NIIVUE_AZIMUTH, "clip": clip, "label": tag}
             result, images = run_page(browser, args.poc_url + "?" + urlencode(q), 600, args.out / f"{tag}.log")
             images = {f"{tag}.png": v for v in (images or {}).values()}
-            save(args.out, tag, result, images, runner | {"clip": clip})
+            save(args.out, tag, result, images, runner | {"clip": clip, "azimuth": NIIVUE_AZIMUTH})
             print(tag, "error" if result.get("error") else "ok")
         browser.close()
 
